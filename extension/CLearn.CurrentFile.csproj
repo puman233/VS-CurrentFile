@@ -1,0 +1,30 @@
+<Project ToolsVersion="Current" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <PropertyGroup>
+    <Configuration Condition="'$(Configuration)'==''">Release</Configuration>
+    <TargetFrameworkVersion>v4.8</TargetFrameworkVersion>
+    <OutputType>Library</OutputType>
+    <AssemblyName>CLearn.CurrentFile</AssemblyName>
+    <RootNamespace>CLearn</RootNamespace>
+    <LangVersion>latest</LangVersion>
+    <OutputPath>..\out\extension\</OutputPath>
+    <IntermediateOutputPath>..\out\extension-obj\</IntermediateOutputPath>
+    <DebugType>portable</DebugType>
+    <Deterministic>true</Deterministic>
+    <VsRoot Condition="'$(VsRoot)'==''">$(VSINSTALLDIR)</VsRoot>
+    <PublicAssemblies>$(VsRoot)\Common7\IDE\PublicAssemblies</PublicAssemblies>
+    <PrivateAssemblies>$(VsRoot)\Common7\IDE\PrivateAssemblies</PrivateAssemblies>
+  </PropertyGroup>
+  <ItemGroup>
+    <Reference Include="System" />
+    <Reference Include="System.Core" />
+    <Reference Include="System.Web.Extensions" />
+    <Reference Include="System.Runtime"><HintPath>$(MSBuildProgramFiles32)\Reference Assemblies\Microsoft\Framework\.NETFramework\v4.8\Facades\System.Runtime.dll</HintPath></Reference>
+    <Reference Include="EnvDTE"><HintPath>$(PublicAssemblies)\envdte.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Microsoft.VisualStudio.Interop"><HintPath>$(PublicAssemblies)\Microsoft.VisualStudio.Interop.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Microsoft.VisualStudio.Shell.15.0"><HintPath>$(PublicAssemblies)\Microsoft.VisualStudio.Shell.15.0.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Microsoft.VisualStudio.Shell.Framework"><HintPath>$(PublicAssemblies)\Microsoft.VisualStudio.Shell.Framework.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Microsoft.VisualStudio.Threading"><HintPath>$(PublicAssemblies)\Microsoft.VisualStudio.Threading.17.x\Microsoft.VisualStudio.Threading.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+  <ItemGroup><Compile Include="CurrentFilePackage.cs" /></ItemGroup>
+  <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
+</Project>

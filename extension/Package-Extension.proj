@@ -1,0 +1,10 @@
+<Project DefaultTargets="Files" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <UsingTask TaskName="GenerateFileManifest" AssemblyFile="$(BuildTools)\tools\VSSDK\Microsoft.VisualStudio.Sdk.BuildTasks.dll" />
+  <ItemGroup>
+    <Files Include="$(MSBuildThisFileDirectory)..\out\extension\CLearn.CurrentFile.dll"><TargetPath>CLearn.CurrentFile.dll</TargetPath></Files>
+    <Files Include="$(MSBuildThisFileDirectory)CLearn.CurrentFile.pkgdef"><TargetPath>CLearn.CurrentFile.pkgdef</TargetPath></Files>
+  </ItemGroup>
+  <Target Name="Files">
+    <GenerateFileManifest FileItems="@(Files)" FileManifest="$(MSBuildThisFileDirectory)..\out\extension\files.json" />
+  </Target>
+</Project>
