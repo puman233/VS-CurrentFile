@@ -1,8 +1,7 @@
 [$RootKey$\Packages\{a36efc52-bacd-4bd5-adc2-68a95dd5e0aa}]
-@="C_Learn Current File Debugger"
+@="VS Current File"
 "InprocServer32"="$WinDir$\\SYSTEM32\\MSCOREE.DLL"
 "Class"="CLearn.CurrentFilePackage"
-"Assembly"="CLearn.CurrentFile, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null"
 "CodeBase"="$PackageFolder$\\CLearn.CurrentFile.dll"
 "AllowsBackgroundLoad"=dword:00000001
 
@@ -16,6 +15,25 @@
 "{a36efc52-bacd-4bd5-adc2-68a95dd5e0aa}"=dword:00000002
 
 [$RootKey$\UIContextRules\{f17305f8-78ab-46d2-b03c-46b16f7f1a3a}]
-@="C_Learn native source editor"
+@="VS Current File native source editor"
 "Expression"="NativeSource"
 "NativeSource"="ActiveEditorContentType:C/C++"
+
+[$RootKey$\Menus]
+"{a36efc52-bacd-4bd5-adc2-68a95dd5e0aa}"=", Menus.ctmenu, 3"
+
+[$RootKey$\ToolsOptionsPages\VS Current File]
+@="VS Current File"
+"Package"="{a36efc52-bacd-4bd5-adc2-68a95dd5e0aa}"
+
+[$RootKey$\ToolsOptionsPages\VS Current File\General]
+@="General"
+"Package"="{a36efc52-bacd-4bd5-adc2-68a95dd5e0aa}"
+"Page"="{702d2e5a-71a5-4ef0-86e8-2f689f5be161}"
+
+[$RootKey$\CLSID\{702d2e5a-71a5-4ef0-86e8-2f689f5be161}]
+@="CLearn.CurrentFileOptions"
+"InprocServer32"="$WinDir$\\SYSTEM32\\MSCOREE.DLL"
+"Class"="CLearn.CurrentFileOptions"
+"CodeBase"="$PackageFolder$\\CLearn.CurrentFile.dll"
+"ThreadingModel"="Both"

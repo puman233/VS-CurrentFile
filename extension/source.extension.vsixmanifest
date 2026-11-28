@@ -1,9 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <PackageManifest Version="2.0.0" xmlns="http://schemas.microsoft.com/developer/vsx-schema/2011">
   <Metadata>
-    <Identity Id="CLearn.CurrentFile.a36efc52-bacd-4bd5-adc2-68a95dd5e0aa" Version="1.0.5" Language="en-US" Publisher="C_Learn local tools" />
-    <DisplayName>C_Learn Current File Debugger</DisplayName>
-    <Description xml:space="preserve">Build and debug the active C/C++ exercise in an opted-in C_Learn workspace. Other workspaces use their existing launch commands.</Description>
+    <Identity Id="CLearn.CurrentFile.a36efc52-bacd-4bd5-adc2-68a95dd5e0aa" Version="1.1.0" Language="en-US" Publisher="C_Learn local tools" />
+    <DisplayName>VS Current File</DisplayName>
+    <Description xml:space="preserve">Build and debug the active C/C++ source in any solution or folder. Switch to native project mode for multi-source applications.</Description>
   </Metadata>
   <Installation>
     <InstallationTarget Id="Microsoft.VisualStudio.Community" Version="[18.0,19.0)"><ProductArchitecture>amd64</ProductArchitecture></InstallationTarget>

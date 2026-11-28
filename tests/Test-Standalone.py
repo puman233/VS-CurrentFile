@@ -44,7 +44,7 @@ def main():
         manifest = ET.fromstring(archive.read('extension.vsixmanifest'))
         ns = {'v': 'http://schemas.microsoft.com/developer/vsx-schema/2011'}
         identity = manifest.find('v:Metadata/v:Identity', ns)
-        assert identity is not None and identity.attrib['Version'] == '1.0.5'
+        assert identity is not None and identity.attrib['Version'] == '1.1.0'
         assert identity.attrib['Id'] == 'CLearn.CurrentFile.a36efc52-bacd-4bd5-adc2-68a95dd5e0aa'
         assert len(archive.read('CLearn.CurrentFile.dll')) > 1000
     record('standalone VSIX has official package metadata and preserves upgrade identity')

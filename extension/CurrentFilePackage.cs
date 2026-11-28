@@ -1,314 +1,222 @@
 using System;
-using System.Collections.Generic;
+using System.ComponentModel.Design;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
-using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
-using System.Web.Script.Serialization;
 using EnvDTE;
 using Microsoft.VisualStudio;
 using Microsoft.VisualStudio.OLE.Interop;
 using Microsoft.VisualStudio.Shell;
 using Microsoft.VisualStudio.Shell.Interop;
+using VSCurrentFile;
+using Microsoft.VisualStudio.ComponentModelHost;
+using Microsoft.VisualStudio.Workspace.VSIntegration.Contracts;
 using Task = System.Threading.Tasks.Task;
+using Process = System.Diagnostics.Process;
 
 [assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
-
 namespace CLearn
 {
     [Guid(PackageId)]
     [PackageRegistration(UseManagedResourcesOnly = true, AllowsBackgroundLoading = true)]
+    [ProvideMenuResource("Menus.ctmenu", 3)]
+    [ProvideOptionPage(typeof(CurrentFileOptions), "VS Current File", "General", 0, 0, true)]
     public sealed class CurrentFilePackage : AsyncPackage, IOleCommandTarget
     {
         public const string PackageId = "a36efc52-bacd-4bd5-adc2-68a95dd5e0aa";
+        private static readonly Guid Commands = new Guid("d9487cc5-8f34-4b13-af4e-4d17fdf9c981");
         private DTE dte;
         private IVsRegisterPriorityCommandTarget router;
         private IVsOutputWindowPane output;
+        private OleMenuCommandService menus;
         private uint cookie;
         private bool busy, disposed;
-        private WindowEvents windowEvents;
-        private readonly HashSet<string> shortcutsConfigured = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        private readonly JavaScriptSerializer json = new JavaScriptSerializer();
+        private readonly string root = Store.DefaultRoot;
+        private string Helper => Path.Combine(Path.GetDirectoryName(GetType().Assembly.Location), "VSCurrentFile.Build.exe");
+        internal static CurrentFilePackage Instance { get; private set; }
 
         protected override async Task InitializeAsync(CancellationToken token, IProgress<ServiceProgressData> progress)
         {
             await JoinableTaskFactory.SwitchToMainThreadAsync(token);
+            Instance = this;
             dte = (DTE)await GetServiceAsync(typeof(DTE));
-            var window = (IVsOutputWindow)await GetServiceAsync(typeof(SVsOutputWindow));
+            var windows = (IVsOutputWindow)await GetServiceAsync(typeof(SVsOutputWindow));
             Guid pane = new Guid("8b56b47f-957d-4642-881c-323df7bcb270");
-            window.CreatePane(ref pane, "C_Learn - Current File", 1, 0);
-            window.GetPane(ref pane, out output);
+            windows.CreatePane(ref pane, "VS Current File", 1, 0); windows.GetPane(ref pane, out output);
             router = (IVsRegisterPriorityCommandTarget)await GetServiceAsync(typeof(SVsRegisterPriorityCommandTarget));
             ErrorHandler.ThrowOnFailure(router.RegisterPriorityCommandTarget(0, this, out cookie));
-            windowEvents = dte.Events.WindowEvents;
-            windowEvents.WindowActivated += OnWindowActivated;
-            ConfigureShortcuts();
-            Write("C_Learn current-file debugger loaded. Open a .c/.cpp file and press F5.\n");
+            var menu = menus = (OleMenuCommandService)await GetServiceAsync(typeof(IMenuCommandService));
+            var toggle = new OleMenuCommand((s, e) => ToggleMode(), new CommandID(Commands, 0x0100));
+            toggle.BeforeQueryStatus += (s, e) => {
+                try { bool current = UserSettings.Load(root).CurrentFile(Workspace()); toggle.Text = "VS Current File: " + (current ? "当前文件模式（点击切回项目）" : "原生项目模式（点击运行当前文件）"); toggle.Checked = current; toggle.Enabled = !busy && dte.Debugger.CurrentMode == dbgDebugMode.dbgDesignMode; }
+                catch { toggle.Enabled = false; }
+            };
+            menu.AddCommand(toggle);
+            menu.AddCommand(new OleMenuCommand((s, e) => ShowOptionPage(typeof(CurrentFileOptions)), new CommandID(Commands, 0x0101)));
+            // Preserve existing launch bindings. Only copy a legacy restore backup when one is discovered.
+            TryCopyLegacyBackup(dte.ActiveDocument?.FullName);
+            _ = JoinableTaskFactory.RunAsync(async () => { await Task.Run(() => Cleanup.Sweep(root, false)); });
+            Write("VS Current File 1.1.0 loaded. F5: debug active .c/.cpp; Ctrl+F5: run. Tools menu switches project mode.\n");
         }
 
-        private void OnWindowActivated(Window gotFocus, Window lostFocus) => ConfigureShortcuts();
-
-        private static string[] Bindings(Command command)
-        {
-            object value = command.Bindings;
-            if (value is Array array) return array.Cast<object>().Select(x => x.ToString()).ToArray();
-            return value is string text ? new[] { text } : new string[0];
-        }
-
-        private static void SetBindings(Command command, string[] bindings)
-        {
-            if (Bindings(command).SequenceEqual(bindings)) return;
-            command.Bindings = bindings.Cast<object>().ToArray();
-        }
-
-        private void ConfigureShortcuts()
+        internal void ToggleMode()
         {
             ThreadHelper.ThrowIfNotOnUIThread();
-            string root = CurrentRoot();
-            if (root == null || shortcutsConfigured.Contains(root)) return;
-            try
-            {
-                var settings = json.Deserialize<Dictionary<string, object>>(File.ReadAllText(Path.Combine(root, "clearn.current-file.json"), Encoding.UTF8));
-                string mode = settings.ContainsKey("shortcuts") ? (string)settings["shortcuts"] : "preserve";
-                string backup = Path.Combine(root, "out", "current-file", "keybindings-before.json");
-                if (mode == "restore")
-                {
-                    var previous = json.Deserialize<Dictionary<string, string[]>>(File.ReadAllText(backup, Encoding.UTF8));
-                    foreach (var pair in previous) SetBindings(dte.Commands.Item(pair.Key, 0), pair.Value);
-                    shortcutsConfigured.Add(root);
-                    Write("Previous keyboard bindings restored. Restart VS after changing shortcut mode.\n");
-                    return;
-                }
-                if (mode != "standard") { shortcutsConfigured.Add(root); return; }
-                string configured = Path.Combine(root, "out", "current-file", "keybindings-configured.json");
-                if (File.Exists(configured)) { shortcutsConfigured.Add(root); return; }
-                var changes = new Dictionary<string, string[]>();
-                foreach (Command command in dte.Commands)
-                {
-                    try
-                    {
-                        var bindings = Bindings(command);
-                        if (command.Name == "Debug.Start" || command.Name == "Debug.StartWithoutDebugging" || bindings.Any(IsLaunchKey))
-                            changes[command.Name] = bindings;
-                    }
-                    catch { /* Some dynamic commands have no editable bindings. */ }
-                }
-                Directory.CreateDirectory(Path.GetDirectoryName(backup));
-                if (!File.Exists(backup)) File.WriteAllText(backup, json.Serialize(changes), new UTF8Encoding(false));
-                var original = json.Deserialize<Dictionary<string, string[]>>(File.ReadAllText(backup, Encoding.UTF8));
-                // Recover any partially applied first-time setup before applying a transactional change.
-                foreach (var pair in original) SetBindings(dte.Commands.Item(pair.Key, 0), pair.Value);
-                string scope = dte.LocaleID == 2052 ? "全局" : "Global";
-                string globalBinding = original.Values.SelectMany(x => x).FirstOrDefault(IsLaunchKey);
-                if (globalBinding != null) scope = globalBinding.Substring(0, globalBinding.LastIndexOf("::", StringComparison.Ordinal));
-                var start = dte.Commands.Item("Debug.Start", 0);
-                var run = dte.Commands.Item("Debug.StartWithoutDebugging", 0);
-                try
-                {
-                    // Change complete launch bindings directly; do not transiently assign an empty
-                    // binding collection (some localized VS command providers reject that value).
-                    SetBindings(run, Bindings(run).Where(x => !IsLaunchKey(x)).Concat(new[] { scope + "::Ctrl+F5" }).ToArray());
-                    SetBindings(start, Bindings(start).Where(x => !IsLaunchKey(x)).Concat(new[] { scope + "::F5" }).ToArray());
-                }
-                catch
-                {
-                    foreach (var pair in original) SetBindings(dte.Commands.Item(pair.Key, 0), pair.Value);
-                    throw;
-                }
-                File.WriteAllText(configured, json.Serialize(new { scope, debug = Bindings(start), run = Bindings(run) }), new UTF8Encoding(false));
-                shortcutsConfigured.Add(root);
-                Write("Standard launch shortcuts enabled (F5 Debug / Ctrl+F5 Run); previous bindings backed up.\n");
-            }
-            catch (Exception ex) { Write("Keyboard setup: " + ex.Message + "\n"); }
+            if (busy || dte.Debugger.CurrentMode != dbgDebugMode.dbgDesignMode) return;
+            string workspace = Workspace(); var settings = UserSettings.Load(root);
+            bool value = !settings.CurrentFile(workspace);
+            if (workspace == null) settings.DefaultCurrentFile = value; else settings.Workspaces[workspace.ToUpperInvariant()] = value;
+            settings.Save(root);
+            Write("[Mode] " + (value ? "Current file" : "Native project") + " / " + (workspace ?? "standalone documents") + "\n");
         }
-
-        private static bool IsLaunchKey(string binding)
-        {
-            int separator = binding.LastIndexOf("::", StringComparison.Ordinal);
-            if (separator < 0) return false;
-            string scope = binding.Substring(0, separator);
-            if (scope != "Global" && scope != "全局") return false;
-            string key = binding.Substring(separator + 2).Replace(" ", "");
-            return key.Equals("F5", StringComparison.OrdinalIgnoreCase) || key.Equals("Ctrl+F5", StringComparison.OrdinalIgnoreCase);
-        }
-
-        private static bool IsStart(uint id) => id == (uint)VSConstants.VSStd97CmdID.Start || id == (uint)VSConstants.VSStd97CmdID.StartNoDebug;
-
-        // Only walk parent directories for the two launch commands, never for ordinary editor commands.
-        private string WorkspaceFor(string file)
-        {
-            if (string.IsNullOrWhiteSpace(file)) return null;
-            var dir = new FileInfo(Path.GetFullPath(file)).Directory;
-            while (dir != null)
-            {
-                string marker = Path.Combine(dir.FullName, "clearn.current-file.json");
-                if (File.Exists(marker) && File.Exists(Path.Combine(dir.FullName, "CMakeLists.txt"))) return dir.FullName;
-                dir = dir.Parent;
-            }
-            return null;
-        }
-
-        private string CurrentRoot()
+        internal bool CurrentMode => UserSettings.Load(root).CurrentFile(Workspace());
+        internal void ClearCache()
         {
             ThreadHelper.ThrowIfNotOnUIThread();
+            if (busy) { Write("Build in progress; cache cleanup skipped.\n"); return; }
+            JoinableTaskFactory.RunAsync(async () => { int count = await Task.Run(() => Cleanup.Sweep(root, true)); Write("[Cache] Cleaned " + count + " completed runs; active and prepared runs retained.\n"); });
+        }
+        private string Workspace()
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            // In Open Folder, VS exposes the folder through Solution.FullName on supported shells.
             try
             {
-                var file = dte.ActiveDocument?.FullName;
-                string root = WorkspaceFor(file);
-                // No stale-document fallback: a document outside the workspace must pass through.
-                return root;
+                string solution = dte.Solution?.FullName;
+                if (!string.IsNullOrWhiteSpace(solution)) return Path.GetFullPath(solution).TrimEnd('\\');
+                var component = (IComponentModel)GetService(typeof(SComponentModel));
+                var folders = component?.GetService<IVsFolderWorkspaceService>();
+                return folders?.CurrentWorkspace?.Location;
             }
             catch { return null; }
         }
-
+        private static bool NativeFile(Document doc)
+        {
+            if (doc == null) return false;
+            string ext = Path.GetExtension(doc.FullName);
+            return ext.Equals(".c", StringComparison.OrdinalIgnoreCase) || ext.Equals(".cpp", StringComparison.OrdinalIgnoreCase);
+        }
         private bool Handles(ref Guid group, uint id)
         {
             ThreadHelper.ThrowIfNotOnUIThread();
-            return !disposed && group == VSConstants.GUID_VSStandardCommandSet97 && IsStart(id)
-                && dte.Debugger.CurrentMode == dbgDebugMode.dbgDesignMode && CurrentRoot() != null;
+            if (disposed || group != VSConstants.GUID_VSStandardCommandSet97 || !IsStart(id) || dte.Debugger.CurrentMode != dbgDebugMode.dbgDesignMode) return false;
+            try { return NativeFile(dte.ActiveDocument) && UserSettings.Load(root).CurrentFile(Workspace()); }
+            catch (Exception ex) { Write("[Settings] " + ex.Message + "\n"); return false; }
         }
-
+        private static bool IsStart(uint id) => id == (uint)VSConstants.VSStd97CmdID.Start || id == (uint)VSConstants.VSStd97CmdID.StartNoDebug;
         public int QueryStatus(ref Guid group, uint count, OLECMD[] commands, IntPtr text)
         {
             ThreadHelper.ThrowIfNotOnUIThread();
-            // Never claim unknown command groups or alter other projects.
-            if (group != VSConstants.GUID_VSStandardCommandSet97 || count == 0 || !IsStart(commands[0].cmdID))
-                return (int)Microsoft.VisualStudio.OLE.Interop.Constants.OLECMDERR_E_NOTSUPPORTED;
-            if (!Handles(ref group, commands[0].cmdID)) return (int)Microsoft.VisualStudio.OLE.Interop.Constants.OLECMDERR_E_NOTSUPPORTED;
-            for (int i = 0; i < count; i++)
-                if (IsStart(commands[i].cmdID)) commands[i].cmdf = (uint)(OLECMDF.OLECMDF_SUPPORTED | OLECMDF.OLECMDF_ENABLED);
+            if (group == Commands && menus != null) return ((IOleCommandTarget)menus).QueryStatus(ref group, count, commands, text);
+            if (count == 0 || !Handles(ref group, commands[0].cmdID)) return (int)Microsoft.VisualStudio.OLE.Interop.Constants.OLECMDERR_E_NOTSUPPORTED;
+            for (int i = 0; i < count; i++) if (IsStart(commands[i].cmdID)) commands[i].cmdf = (uint)(OLECMDF.OLECMDF_SUPPORTED | OLECMDF.OLECMDF_ENABLED);
             return VSConstants.S_OK;
         }
-
         public int Exec(ref Guid group, uint id, uint options, IntPtr input, IntPtr result)
         {
             ThreadHelper.ThrowIfNotOnUIThread();
+            if (group == Commands && menus != null) return ((IOleCommandTarget)menus).Exec(ref group, id, options, input, result);
             if (!Handles(ref group, id)) return (int)Microsoft.VisualStudio.OLE.Interop.Constants.OLECMDERR_E_NOTSUPPORTED;
             if (busy) { Write("Build already in progress; repeated launch ignored.\n"); return VSConstants.S_OK; }
-            // Capture on the UI thread, before the first await. Later tab changes cannot retarget the build.
             Document document = dte.ActiveDocument;
+            // Capture before any await; switching tabs cannot change this request.
             string source = document.FullName;
-            string root = CurrentRoot();
-            bool debug = id == (uint)VSConstants.VSStd97CmdID.Start;
+            var settings = UserSettings.Load(root);
             busy = true;
-            JoinableTaskFactory.RunAsync(() => BuildAndLaunchAsync(root, source, document, debug));
+            JoinableTaskFactory.RunAsync(() => BuildAndLaunchAsync(source, document, id == (uint)VSConstants.VSStd97CmdID.Start, settings));
             return VSConstants.S_OK;
         }
-
         private void Write(string text) => output?.OutputStringThreadSafe(text);
-        private void Audit(string root, object value)
+        private async Task BuildAndLaunchAsync(string source, Document document, bool debug, UserSettings settings)
         {
             try
             {
-                string dir = Path.Combine(root, "out", "current-file");
-                Directory.CreateDirectory(dir);
-                File.AppendAllText(Path.Combine(dir, "launch-events.jsonl"), json.Serialize(value) + "\n", new UTF8Encoding(false));
-            }
-            catch { /* Audit failure must never hide the build result or launch a fallback program. */ }
-        }
-
-        private async Task BuildAndLaunchAsync(string root, string source, Document document, bool debug)
-        {
-            try
-            {
-                await JoinableTaskFactory.SwitchToMainThreadAsync();
-                output.Activate();
-                string extension = Path.GetExtension(source);
-                if (!extension.Equals(".c", StringComparison.OrdinalIgnoreCase) && !extension.Equals(".cpp", StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidOperationException("Open a saved .c or .cpp exercise before launching. No previous executable was started.");
+                await JoinableTaskFactory.SwitchToMainThreadAsync(); output.Activate();
                 if (!document.Saved)
                 {
-                    if (document.Save() == vsSaveStatus.vsSaveCancelled) throw new OperationCanceledException("Save cancelled; no executable was started.");
-                    if (!document.Saved) throw new OperationCanceledException("The active document was not saved; no executable was started.");
+                    if (document.Save() == vsSaveStatus.vsSaveCancelled || !document.Saved) throw new OperationCanceledException("Save cancelled; nothing launched.");
+                    source = document.FullName; // Save As may give an untitled document its first disk path.
                 }
-                var settings = json.Deserialize<Dictionary<string, object>>(File.ReadAllText(Path.Combine(root, "clearn.current-file.json"), Encoding.UTF8));
-                if (settings.ContainsKey("enabled") && !(bool)settings["enabled"]) throw new InvalidOperationException("Current-file launching is disabled for this workspace.");
-                string preset = settings.ContainsKey("preset") ? (string)settings["preset"] : "x64-debug";
-                if (preset != "x64-debug" && preset != "x64-release") throw new InvalidOperationException("Unknown C_Learn preset.");
+                if (!File.Exists(source)) throw new InvalidOperationException("Save the active file before running it.");
+                TryCopyLegacyBackup(source);
                 string vsRoot = Directory.GetParent(Directory.GetParent(dte.FullName).FullName).Parent.FullName;
-                string resultPath = Path.Combine(root, "out", "current-file", "request-" + Guid.NewGuid().ToString("N") + ".json");
-                Directory.CreateDirectory(Path.GetDirectoryName(resultPath));
-                string script = Path.Combine(root, "tools", "Build-CurrentExercise.ps1");
-                string[] args = { "-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script, "-WorkspaceRoot", root,
-                    "-SourcePath", source, "-Preset", preset, "-VisualStudioRoot", vsRoot, "-ResultPath", resultPath };
-                Write("\n[Current file] " + source + "\n[Mode] " + (debug ? "Debug" : "Run") + " / " + preset + "\n");
-                Audit(root, new { phase = "build", source, debug, preset, utc = DateTime.UtcNow });
-                int exit = await Task.Run(() => RunBuild(args, root));
+                string request = Path.Combine(root, "Requests", Guid.NewGuid().ToString("N") + ".json");
+                Directory.CreateDirectory(Path.GetDirectoryName(request));
+                Write("\n[Current file] " + source + "\n[Mode] " + (debug ? "Debug" : "Run") + " / " + settings.Configuration + "\n");
+                Store.Audit(root, new { phase = "build", source, debug, configuration = settings.Configuration, utc = DateTime.UtcNow });
+                int code = await Task.Run(() => RunHelper(new[] { "build", "--source", source, "--configuration", settings.Configuration, "--vs", vsRoot, "--result", request }, true));
                 await JoinableTaskFactory.SwitchToMainThreadAsync();
                 if (disposed) return;
-                if (exit != 0 || !File.Exists(resultPath)) throw new InvalidOperationException("Build failed. No previous executable was started. See the C_Learn output above.");
-                var built = json.Deserialize<Dictionary<string, object>>(File.ReadAllText(resultPath, Encoding.UTF8));
-                string exe = (string)built["executable"];
-                string cwd = (string)built["workingDirectory"];
-                if (!(bool)built["success"] || !File.Exists(exe) || !string.Equals((string)built["source"], source, StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidOperationException("Build result does not match the captured document; launch cancelled.");
-                if (dte.Debugger.CurrentMode != dbgDebugMode.dbgDesignMode)
-                    throw new InvalidOperationException("Another debugging session started while building; launch cancelled.");
-                // Launch the exact executable, bypassing CMake's Current Document .cpp-only lookup.
+                if (code != 0 || !File.Exists(request)) throw new InvalidOperationException("Build failed; no previous executable was started. See VS Current File output.");
+                var built = Store.Read<BuildResult>(request);
+                if (!built.success || !File.Exists(built.executable) || !string.Equals(built.source, source, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("Build result does not match the captured source.");
+                Store.Within(built.executable, Path.Combine(root, "Cache"));
+                if (dte.Debugger.CurrentMode != dbgDebugMode.dbgDesignMode) throw new InvalidOperationException("Another debug session started; launch cancelled.");
                 var debugger = (IVsDebugger4)await GetServiceAsync(typeof(SVsShellDebugger));
                 var targets = new[] { new VsDebugTargetInfo4 {
                     dlo = (uint)DEBUG_LAUNCH_OPERATION.DLO_CreateProcess,
-                    bstrExe = exe, bstrCurDir = cwd, bstrArg = "",
+                    bstrExe = built.executable, bstrCurDir = built.workingDirectory, bstrArg = "",
                     guidLaunchDebugEngine = VSConstants.DebugEnginesGuids.NativeOnly_guid,
-                    // Let VS host the console and preserve output after the exercise exits.
-                    LaunchFlags = (uint)__VSDBGLAUNCHFLAGS158.DBGLAUNCH_IntegratedConsole |
-                        (debug ? 0u : (uint)__VSDBGLAUNCHFLAGS.DBGLAUNCH_NoDebug),
+                    LaunchFlags = (uint)__VSDBGLAUNCHFLAGS158.DBGLAUNCH_IntegratedConsole | (debug ? 0u : (uint)__VSDBGLAUNCHFLAGS.DBGLAUNCH_NoDebug),
                     fSendToOutputWindow = false
                 }};
-                debugger.LaunchDebugTargets4(1, targets, new VsDebugTargetProcessInfo[1]);
-                Audit(root, new { phase = "launched", source, debug, executable = exe, workingDirectory = cwd, utc = DateTime.UtcNow });
-                Write("[Launched] " + exe + "\n[Working directory] " + cwd + "\n");
+                var processes = new VsDebugTargetProcessInfo[1]; debugger.LaunchDebugTargets4(1, targets, processes);
+                int pid = checked((int)processes[0].dwProcessId);
+                long created = ((long)(uint)processes[0].creationTime.dwHighDateTime << 32) | (uint)processes[0].creationTime.dwLowDateTime;
+                if (pid > 0)
+                {
+                    // Independent watcher survives closing VS; each unique run has its own locked manifest.
+                    StartWatcher(built.manifest, pid, created, settings.DeleteExeOnExit);
+                }
+                else Write("[Cleanup] VS returned no target PID; executable retained for safe manual cache cleanup.\n");
+                Store.Audit(root, new { phase = "launched", source, debug, executable = built.executable, workingDirectory = built.workingDirectory, processId = pid, creationTime = created, utc = DateTime.UtcNow });
+                Write("[Launched] " + built.executable + "\n[Working directory] " + built.workingDirectory + "\n");
             }
             catch (Exception ex)
             {
-                await JoinableTaskFactory.SwitchToMainThreadAsync();
-                Write("[C_Learn] " + ex.Message + "\n");
-                Audit(root, new { phase = "blocked", source, debug, message = ex.Message, utc = DateTime.UtcNow });
+                await JoinableTaskFactory.SwitchToMainThreadAsync(); Write("[VS Current File] " + ex.Message + "\n");
+                Store.Audit(root, new { phase = "blocked", source, debug, message = ex.Message, utc = DateTime.UtcNow });
             }
-            finally
-            {
-                await JoinableTaskFactory.SwitchToMainThreadAsync();
-                busy = false;
-            }
+            finally { await JoinableTaskFactory.SwitchToMainThreadAsync(); busy = false; }
         }
-
-        private int RunBuild(string[] args, string root)
+        private int RunHelper(string[] args, bool capture)
         {
-            var start = new ProcessStartInfo {
-                FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe"),
-                Arguments = string.Join(" ", args.Select(QuoteArgument)), WorkingDirectory = root,
-                UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
-                StandardOutputEncoding = Encoding.UTF8, StandardErrorEncoding = Encoding.UTF8
-            };
-            using (var process = new System.Diagnostics.Process { StartInfo = start })
+            var start = new ProcessStartInfo(Helper, string.Join(" ", args.Select(Store.Quote))) { UseShellExecute = false, CreateNoWindow = true,
+                RedirectStandardOutput = capture, RedirectStandardError = capture, WorkingDirectory = Path.GetDirectoryName(Helper) };
+            if (capture) { start.StandardOutputEncoding = Store.Utf8; start.StandardErrorEncoding = Store.Utf8; }
+            using (var p = new Process { StartInfo = start })
             {
-                process.OutputDataReceived += (s, e) => { if (e.Data != null) Write(e.Data + "\n"); };
-                process.ErrorDataReceived += (s, e) => { if (e.Data != null) Write(e.Data + "\n"); };
-                process.Start(); process.BeginOutputReadLine(); process.BeginErrorReadLine(); process.WaitForExit();
-                return process.ExitCode;
+                if (capture) { p.OutputDataReceived += (s, e) => { if (e.Data != null) Write(e.Data + "\n"); }; p.ErrorDataReceived += (s, e) => { if (e.Data != null) Write(e.Data + "\n"); }; }
+                p.Start(); if (capture) { p.BeginOutputReadLine(); p.BeginErrorReadLine(); } p.WaitForExit(); return p.ExitCode;
             }
         }
-
-        // Windows argv quoting, including paths ending in backslashes. No source path is interpolated into cmd.exe.
-        internal static string QuoteArgument(string value)
+        private void StartWatcher(string manifest, int pid, long created, bool delete)
         {
-            var result = new StringBuilder("\""); int slashes = 0;
-            foreach (char c in value)
-            {
-                if (c == '\\') { slashes++; continue; }
-                if (c == '"') { result.Append('\\', slashes * 2 + 1).Append(c); slashes = 0; continue; }
-                result.Append('\\', slashes).Append(c); slashes = 0;
-            }
-            return result.Append('\\', slashes * 2).Append('"').ToString();
+            string[] args = { "watch", "--manifest", manifest, "--pid", pid.ToString(), "--created", created.ToString(), "--delete", delete.ToString() };
+            using (var process = Process.Start(new ProcessStartInfo(Helper, string.Join(" ", args.Select(Store.Quote))) { UseShellExecute = false, CreateNoWindow = true })) { }
         }
-
+        private void TryCopyLegacyBackup(string source)
+        {
+            try
+            {
+                if (string.IsNullOrEmpty(source)) return;
+                string destination = Path.Combine(root, "Backups", "legacy-keybindings-before.json");
+                if (File.Exists(destination)) return;
+                for (var dir = new FileInfo(source).Directory; dir != null; dir = dir.Parent)
+                {
+                    string backup = Path.Combine(dir.FullName, "out", "current-file", "keybindings-before.json");
+                    if (!File.Exists(backup)) continue;
+                    Directory.CreateDirectory(Path.GetDirectoryName(destination)); File.Copy(backup, destination, false); break;
+                }
+            }
+            catch (IOException) { }
+        }
         protected override void Dispose(bool disposing)
         {
-            disposed = true;
-            if (disposing && windowEvents != null && ThreadHelper.CheckAccess()) windowEvents.WindowActivated -= OnWindowActivated;
+            disposed = true; if (Instance == this) Instance = null;
             if (disposing && cookie != 0 && ThreadHelper.CheckAccess()) router?.UnregisterPriorityCommandTarget(cookie);
             base.Dispose(disposing);
         }

@@ -1,3 +1,4 @@
 <Solution>
+  <Project Path="runtime/VSCurrentFile.Build.csproj" />
   <Project Path="extension/CLearn.CurrentFile.csproj" />
 </Solution>
