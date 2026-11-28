@@ -1,0 +1,6 @@
+{
+  "version": 1,
+  "enabled": true,
+  "preset": "x64-debug",
+  "shortcuts": "preserve"
+}

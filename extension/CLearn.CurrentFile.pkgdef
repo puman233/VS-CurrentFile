@@ -1,0 +1,21 @@
+[$RootKey$\Packages\{a36efc52-bacd-4bd5-adc2-68a95dd5e0aa}]
+@="C_Learn Current File Debugger"
+"InprocServer32"="$WinDir$\\SYSTEM32\\MSCOREE.DLL"
+"Class"="CLearn.CurrentFilePackage"
+"Assembly"="CLearn.CurrentFile, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null"
+"CodeBase"="$PackageFolder$\\CLearn.CurrentFile.dll"
+"AllowsBackgroundLoad"=dword:00000001
+
+[$RootKey$\AutoLoadPackages\{4646b819-1ae0-4e79-97f4-8a8176fdd664}]
+"{a36efc52-bacd-4bd5-adc2-68a95dd5e0aa}"=dword:00000002
+
+[$RootKey$\AutoLoadPackages\{f1536ef8-92ec-443c-9ed7-fdadf150da82}]
+"{a36efc52-bacd-4bd5-adc2-68a95dd5e0aa}"=dword:00000002
+
+[$RootKey$\AutoLoadPackages\{f17305f8-78ab-46d2-b03c-46b16f7f1a3a}]
+"{a36efc52-bacd-4bd5-adc2-68a95dd5e0aa}"=dword:00000002
+
+[$RootKey$\UIContextRules\{f17305f8-78ab-46d2-b03c-46b16f7f1a3a}]
+@="C_Learn native source editor"
+"Expression"="NativeSource"
+"NativeSource"="ActiveEditorContentType:C/C++"

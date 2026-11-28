@@ -1,0 +1,33 @@
+{
+  "date": "2026-11-28",
+  "baselineVersion": "1.0.5",
+  "sourceWorkspace": "D:\\Coding\\C\\C_Learn",
+  "extensionIdentity": "CLearn.CurrentFile.a36efc52-bacd-4bd5-adc2-68a95dd5e0aa",
+  "note": "Original source hashes. Build-Extension.ps1 is replaced by a standalone wrapper. Legacy shortcut mode is preserve.",
+  "files": [
+    {
+      "source": "extension/Build-Extension.ps1",
+      "sha256": "b60c3a94564735ec9648b2c3c7088fa5fd269f877aac25c72a6ff59d54629c40"
+    },
+    {
+      "source": "extension/CLearn.CurrentFile.csproj",
+      "sha256": "6bd93c263a68cc01c7c572818638ce64b4bdb6d2dde952b66290eca7b83adec9"
+    },
+    {
+      "source": "extension/CLearn.CurrentFile.pkgdef",
+      "sha256": "3aa21c26003229e997a1ff1cbf1894c3c27c2a1089c4baab7ef98273823a4cb5"
+    },
+    {
+      "source": "extension/CurrentFilePackage.cs",
+      "sha256": "ab79b359a8684ffac80ac455d64fea07f694e48d6d20e33c01556d753ae38c53"
+    },
+    {
+      "source": "extension/Package-Extension.proj",
+      "sha256": "a42df227bc00b8bf486a7ec6c7d8fe5f73bb572180047c37d1b2083672874a28"
+    },
+    {
+      "source": "extension/source.extension.vsixmanifest",
+      "sha256": "17d5c106a2aaa3a41073c032b0f9c115416d972437a3377f8213a8d2eada7caa"
+    }
+  ]
+}
