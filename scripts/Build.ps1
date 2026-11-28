@@ -36,6 +36,13 @@ if (!(Test-Path -LiteralPath (Join-Path $tools 'tools\VSSDK\bin\VsixUtil.exe')))
     if (Test-Path -LiteralPath $tools) { throw 'Incomplete tooling directory exists; remove only out/tooling/vssdk-buildtools and retry.' }
     Move-Item -LiteralPath $extract -Destination $tools
 }
+[IO.Directory]::CreateDirectory($output) | Out-Null
+& (Join-Path $tools 'tools\VSSDK\bin\VSCT.exe') (Join-Path $root 'extension\Commands.vsct') (Join-Path $output 'Commands.cto') -nologo ('-I' + (Join-Path $tools 'tools\VSSDK\inc'))
+if ($LASTEXITCODE -ne 0) { throw 'Menu command compilation failed.' }
+# VS consumes a managed resource table containing the CTO as a byte[] named Menus.ctmenu.
+$menuWriter = New-Object System.Resources.ResourceWriter((Join-Path $output 'Menus.resources'))
+try { $menuWriter.AddResource('Menus.ctmenu', [byte[]][IO.File]::ReadAllBytes((Join-Path $output 'Commands.cto'))) }
+finally { $menuWriter.Dispose() }
 & $msbuild (Join-Path $root 'extension\CLearn.CurrentFile.csproj') /nologo /verbosity:minimal /p:Configuration=Release "/p:VsRoot=$VisualStudioRoot"
 if ($LASTEXITCODE -ne 0) { throw 'Extension compilation failed.' }
 & $msbuild (Join-Path $root 'extension\Package-Extension.proj') /nologo /verbosity:minimal "/p:BuildTools=$tools"

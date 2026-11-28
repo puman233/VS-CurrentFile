@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<CommandTable xmlns="http://schemas.microsoft.com/VisualStudio/2005-10-18/CommandTable">
+  <Extern href="stdidcmd.h" /><Extern href="vsshlids.h" />
+  <Commands package="guidPackage">
+    <Groups><Group guid="guidCommands" id="ToolsGroup" priority="0x0600"><Parent guid="guidSHLMainMenu" id="IDM_VS_MENU_TOOLS" /></Group></Groups>
+    <Buttons>
+      <Button guid="guidCommands" id="ToggleMode" priority="0x0100" type="Button"><Parent guid="guidCommands" id="ToolsGroup" /><CommandFlag>TextChanges</CommandFlag><Strings><ButtonText>VS Current File: 切换当前文件/原生项目模式</ButtonText><CommandName>VSCurrentFile.ToggleMode</CommandName></Strings></Button>
+      <Button guid="guidCommands" id="Settings" priority="0x0101" type="Button"><Parent guid="guidCommands" id="ToolsGroup" /><Strings><ButtonText>VS Current File 设置...</ButtonText><CommandName>VSCurrentFile.Settings</CommandName></Strings></Button>
+    </Buttons>
+  </Commands>
+  <Symbols>
+    <GuidSymbol name="guidPackage" value="{a36efc52-bacd-4bd5-adc2-68a95dd5e0aa}" />
+    <GuidSymbol name="guidCommands" value="{d9487cc5-8f34-4b13-af4e-4d17fdf9c981}"><IDSymbol name="ToolsGroup" value="0x1020" /><IDSymbol name="ToggleMode" value="0x0100" /><IDSymbol name="Settings" value="0x0101" /></GuidSymbol>
+  </Symbols>
+</CommandTable>
