@@ -34,6 +34,7 @@ namespace CLearn
             public CheckBox Inherit;
             public Control Editor;
             public Label Effective;
+            public Label Error;
         }
         private readonly ComboBox scope = Combo(new[] { "全局默认" });
         private readonly Label workspace = Label("绑定工作区");
@@ -43,6 +44,9 @@ namespace CLearn
         private readonly ComboBox configuration = Combo(new[] { "Debug", "Release" });
         private readonly ComboBox cStandard = Combo(new[] { "C11", "C17" });
         private readonly ComboBox cppStandard = Combo(new[] { "C++14", "C++17", "C++20" });
+        private readonly Func<SettingsSession> sessionFactory;
+        private readonly TextBox includeDirectories = Lines("头文件目录");
+        private readonly TextBox preprocessorDefinitions = Lines("预处理器宏");
         private readonly TextBox arguments = new TextBox { Width = 350, AccessibleName = "程序启动参数" };
         private readonly ComboBox directoryKind = Combo(new[] { "源码目录", "工作区目录（无工作区时使用源码目录）", "自定义目录" });
         private readonly TextBox directoryPath = new TextBox { Width = 300, AccessibleName = "自定义工作目录绝对路径" };
@@ -57,8 +61,14 @@ namespace CLearn
             var result = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 300 };
             result.Items.AddRange(values); result.SelectedIndex = 0; return result;
         }
-        public OptionsControl()
+        private static TextBox Lines(string name) => new TextBox {
+            Width = 450, Height = 72, Multiline = true, AcceptsReturn = true,
+            ScrollBars = ScrollBars.Vertical, AccessibleName = name
+        };
+        public OptionsControl() : this(() => new SettingsSession(Store.DefaultRoot, CurrentFilePackage.Instance?.CurrentWorkspace)) { }
+        internal OptionsControl(Func<SettingsSession> sessionFactory)
         {
+            this.sessionFactory = sessionFactory ?? throw new ArgumentNullException(nameof(sessionFactory));
             AutoScaleMode = AutoScaleMode.Dpi; AutoScroll = true; Font = SystemFonts.MessageBoxFont;
             Size = new Size(680, 620); MinimumSize = new Size(460, 350);
             var layout = new TableLayoutPanel { Dock = DockStyle.Top, AutoSize = true, ColumnCount = 1, Padding = new Padding(12) };
@@ -67,6 +77,10 @@ namespace CLearn
             var modes = Group(layout, "运行模式"); AddRow(modes, "Mode", "运行模式", mode);
             var build = Group(layout, "编译（固定 x64、UTF-8）");
             AddRow(build, "Configuration", "构建配置", configuration); AddRow(build, "CStandard", "C 语言标准", cStandard); AddRow(build, "CppStandard", "C++ 语言标准", cppStandard);
+            AddRow(build, "IncludeDirectories", "头文件目录（每行一个）", includeDirectories);
+            build.Controls.Add(Label("相对目录按当前源码所在目录解析；每行一个路径，不额外加引号。空列表可覆盖全局目录。"));
+            AddRow(build, "PreprocessorDefinitions", "预处理器宏（每行一个）", preprocessorDefinitions);
+            build.Controls.Add(Label("每行一个 NAME 或 NAME=value，不额外加引号。空列表可覆盖全局宏；不支持任意编译参数。"));
             var launch = Group(layout, "程序启动"); AddRow(launch, "Arguments", "启动参数", arguments);
             var directory = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false };
             directory.Controls.Add(directoryKind);
@@ -81,6 +95,7 @@ namespace CLearn
             scope.SelectedIndexChanged += (s, e) => { if (!rendering && session != null) { CaptureDraft(); editingWorkspace = scope.SelectedIndex == 1; Render(); } };
             foreach (var editor in new[] { mode, configuration, cStandard, cppStandard, directoryKind, delete }) editor.SelectedIndexChanged += Edited;
             arguments.TextChanged += Edited; directoryPath.TextChanged += Edited;
+            includeDirectories.TextChanged += Edited; preprocessorDefinitions.TextChanged += Edited;
             browse.Click += (s, e) => {
                 using (var dialog = new FolderBrowserDialog { Description = "选择程序启动时的工作目录", ShowNewFolderButton = false }) {
                     if (Directory.Exists(directoryPath.Text)) dialog.SelectedPath = directoryPath.Text;
@@ -108,14 +123,16 @@ namespace CLearn
             body.Controls.Add(Label(label));
             var inherit = new CheckBox { Text = "继承全局", AutoSize = true, AccessibleName = label + "：继承全局" };
             body.Controls.Add(inherit); editor.AccessibleName = label; body.Controls.Add(editor);
-            var effective = Label(label + "有效值"); body.Controls.Add(effective); group.Controls.Add(body);
-            rows.Add(name, new Row { Field = typeof(SettingsValues).GetProperty(name), Inherit = inherit, Editor = editor, Effective = effective });
+            var effective = Label(label + "有效值"); body.Controls.Add(effective);
+            var error = Label(""); error.Visible = false; error.AccessibleName = label + "错误"; body.Controls.Add(error); group.Controls.Add(body);
+            rows.Add(name, new Row { Field = typeof(SettingsValues).GetProperty(name), Inherit = inherit, Editor = editor, Effective = effective, Error = error });
             inherit.CheckedChanged += (s, e) => { if (!rendering) { CaptureDraft(); Render(); status.Text = "尚未应用。"; } };
         }
         public void BeginSession() {
             if (session != null) return;
             try {
-                session = new SettingsSession(Store.DefaultRoot, CurrentFilePackage.Instance?.CurrentWorkspace);
+                session = sessionFactory();
+                if (session == null) throw new InvalidOperationException("设置会话工厂未返回会话。");
                 rendering = true; scope.Items.Clear(); scope.Items.Add("全局默认"); if (session.Workspace != null) scope.Items.Add("当前工作区");
                 scope.SelectedIndex = 0; editingWorkspace = false; rendering = false;
                 workspace.Text = session.Workspace == null ? "独立文档：使用全局设置。" : "绑定工作区：" + session.Workspace;
@@ -130,12 +147,13 @@ namespace CLearn
         public void EndSession() { session = null; }
         private void Edited(object sender, EventArgs e) {
             if (rendering || session == null) return;
-            CaptureDraft(); UpdateDirectoryEnabled(); UpdateEffective(); status.Text = "尚未应用；修改仅影响下一次启动。";
+            ClearErrors(); CaptureDraft(); UpdateDirectoryEnabled(); UpdateEffective(); status.Text = "尚未应用；修改仅影响下一次启动。";
         }
         private SettingsValues ReadEditors() => new SettingsValues {
             Mode = mode.SelectedIndex == 0 ? "CurrentFile" : "NativeProject", Configuration = (string)configuration.SelectedItem,
             CStandard = cStandard.SelectedIndex == 0 ? "c11" : "c17",
             CppStandard = new[] { "c++14", "c++17", "c++20" }[Math.Max(0, cppStandard.SelectedIndex)], Arguments = arguments.Text,
+            IncludeDirectories = includeDirectories.Text, PreprocessorDefinitions = preprocessorDefinitions.Text,
             WorkingDirectory = new DirectorySettings { Kind = new[] { "Source", "Workspace", "Custom" }[Math.Max(0, directoryKind.SelectedIndex)], CustomPath = directoryPath.Text },
             DeleteExeOnExit = delete.SelectedIndex == 0
         };
@@ -146,11 +164,12 @@ namespace CLearn
         }
         private void Render() {
             if (session == null) return;
-            rendering = true;
+            rendering = true; ClearErrors();
             var values = session.Draft.Resolve(editingWorkspace ? session.Workspace : null);
             var local = editingWorkspace ? session.Local() : session.Draft.Defaults;
             mode.SelectedIndex = values.Mode == "CurrentFile" ? 0 : 1; configuration.SelectedItem = values.Configuration;
             cStandard.SelectedIndex = values.CStandard == "c11" ? 0 : 1; cppStandard.SelectedIndex = Array.IndexOf(new[] { "c++14", "c++17", "c++20" }, values.CppStandard);
+            includeDirectories.Text = values.IncludeDirectories; preprocessorDefinitions.Text = values.PreprocessorDefinitions;
             arguments.Text = values.Arguments; directoryKind.SelectedIndex = Array.IndexOf(new[] { "Source", "Workspace", "Custom" }, values.WorkingDirectory.Kind);
             directoryPath.Text = values.WorkingDirectory.CustomPath ?? ""; delete.SelectedIndex = values.DeleteExeOnExit.Value ? 0 : 1;
             foreach (var row in rows.Values) {
@@ -171,17 +190,25 @@ namespace CLearn
             rows["Mode"].Effective.Text = "有效值：" + (value.Mode == "CurrentFile" ? "当前文件模式" : "原生项目模式");
             rows["Configuration"].Effective.Text = "有效值：" + value.Configuration;
             rows["CStandard"].Effective.Text = "有效值：" + value.CStandard.ToUpperInvariant(); rows["CppStandard"].Effective.Text = "有效值：" + value.CppStandard.ToUpperInvariant();
+            rows["IncludeDirectories"].Effective.Text = EffectiveLines(value.IncludeDirectories, "目录");
+            rows["PreprocessorDefinitions"].Effective.Text = EffectiveLines(value.PreprocessorDefinitions, "宏");
             rows["Arguments"].Effective.Text = value.Arguments.Length == 0 ? "有效值：空参数" : "有效值：使用上方参数文本（不会写入启动日志）";
             rows["WorkingDirectory"].Effective.Text = "有效值：" + (value.WorkingDirectory.Kind == "Custom" ? value.WorkingDirectory.CustomPath : value.WorkingDirectory.Kind == "Source" ? "源码目录" : "工作区目录；独立文档使用源码目录");
             rows["DeleteExeOnExit"].Effective.Text = "有效值：" + (value.DeleteExeOnExit.Value ? "开启" : "关闭");
         }
+        private static string EffectiveLines(string value, string kind) {
+            string[] lines = CompilerOptions.ParseLines(value);
+            return lines.Length == 0 ? "有效值：无额外" + kind : "有效值：" + lines.Length + " 项；" + string.Join("；", lines);
+        }
+        private void ClearErrors() { foreach (var row in rows.Values) { row.Error.Text = ""; row.Error.Visible = false; } }
         public bool TryApply() {
             if (session == null) return false;
-            try { CaptureDraft(); session.Apply(); Render(); status.Text = "已应用，下次启动生效。"; return true; }
+            try { ClearErrors(); CaptureDraft(); session.Apply(); Render(); status.Text = "已应用，下次启动生效。"; return true; }
             catch (SettingsValidationException ex) {
                 if (ex.WorkspaceScope != editingWorkspace && session.Workspace != null) scope.SelectedIndex = ex.WorkspaceScope ? 1 : 0;
                 status.Text = "未保存：" + ex.Message;
                 Row row; if (rows.TryGetValue(ex.Field, out row)) {
+                    row.Error.Text = "未保存：" + ex.Message; row.Error.Visible = true;
                     Control target = !row.Editor.Enabled ? (Control)row.Inherit : ex.Field == "WorkingDirectory" ? directoryPath : row.Editor;
                     ScrollControlIntoView(target); target.Focus();
                 }
@@ -220,6 +247,7 @@ namespace CLearn
             int width = Math.Max(240, ClientSize.Width - 80);
             ResizeLabels(this, width);
             foreach (var combo in new[] { scope, mode, configuration, cStandard, cppStandard, directoryKind, delete }) combo.Width = Math.Min(400, width);
+            includeDirectories.Width = preprocessorDefinitions.Width = Math.Min(450, width);
             arguments.Width = Math.Min(450, width); directoryPath.Width = Math.Max(120, Math.Min(350, width - browse.Width - 12));
         }
         private static void ResizeLabels(Control parent, int width) {

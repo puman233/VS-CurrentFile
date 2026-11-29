@@ -6,6 +6,8 @@ import json
 import os
 import shutil
 import subprocess
+
+CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 import tempfile
 import zipfile
 import xml.etree.ElementTree as ET
@@ -23,7 +25,7 @@ def main():
     if vs is None:
         vswhere = Path(os.environ['ProgramFiles(x86)']) / 'Microsoft Visual Studio/Installer/vswhere.exe'
         found = subprocess.check_output([str(vswhere), '-latest', '-products', '*', '-version', '[18.0,19.0)',
-                                         '-property', 'installationPath'], encoding='utf-8').strip()
+                                         '-property', 'installationPath'], encoding='utf-8', creationflags=CREATE_NO_WINDOW).strip()
         if not found:
             raise RuntimeError('VS 2026 not found; pass --visual-studio-root')
         vs = Path(found)
@@ -63,7 +65,7 @@ def main():
             process = subprocess.run([str(PS), '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File',
                 str(root / 'tools/Build-CurrentExercise.ps1'), '-WorkspaceRoot', str(root),
                 '-SourcePath', str(source), '-Preset', preset, '-VisualStudioRoot', str(vs),
-                '-ResultPath', str(result)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120)
+                '-ResultPath', str(result)], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=120, creationflags=CREATE_NO_WINDOW)
             data = json.loads(result.read_text(encoding='utf-8-sig'))
             assert (process.returncode == 0) == expected and data['success'] == expected, process.stdout.decode('utf-8', errors='replace')
             if not expected:
@@ -71,7 +73,7 @@ def main():
             return data
 
         def run(data):
-            return subprocess.check_output([data['executable']], cwd=data['workingDirectory'], timeout=5).decode('utf-8').strip()
+            return subprocess.check_output([data['executable']], cwd=data['workingDirectory'], timeout=5, creationflags=CREATE_NO_WINDOW).decode('utf-8').strip()
 
         header = root / 'Day01/value.h'
         header.write_text('#define VALUE 1\n', encoding='utf-8')

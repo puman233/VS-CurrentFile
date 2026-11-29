@@ -11,6 +11,9 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Build.ps1
 python tests/Test-Repository.py --package
 python tests/Test-Runtime.py
 python tests/Test-Configuration.py
+python tests/Test-CompilerOptions.py
+python tests/Test-Diagnostics.py
+python tests/Test-Options.py
 python tests/Test-Universal.py
 python tests/Test-Standalone.py
 git diff --check
@@ -23,6 +26,9 @@ git diff --check
 | Repository | 源码隐私、Markdown 文件链接、忽略规则、Release 安装包白名单、许可、升级身份及校验和 |
 | Runtime | 配置迁移与继承、损坏恢复、交错/跨进程保存、草稿与快照隔离、失败重试和缓存清理 |
 | Configuration | 真实 MSVC 语言标准、工作目录及 Windows 参数传输 |
+| CompilerOptions | 目录规范化、宏验证与真实 MSVC 包含目录/宏传输（继承迁移由 Runtime 覆盖） |
+| Diagnostics | 真实编译/链接诊断、跨代码页源码及头文件位置、原始 Unicode 输出、环境自检及阶段耗时 |
+| Options | 不显示窗口的真实 WinForms 设置绑定、应用与取消；不替代 VS 宿主或视觉验收 |
 | Universal | 单文件 C/C++、头文件重建、失败拒绝旧程序、进程身份、运行保护和退出清理 |
 | Standalone | 旧适配器的隔离 CMake/Ninja 回归，不参与通用版运行 |
 
@@ -63,3 +69,5 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Start-GuiTest.ps
 干净源码构建、自动回归、包隐私检查及相应 GUI 验收应全部通过后，再安排正式发布。记录结果时关联源码内容或提交、安装包校验和、实际工具版本和未完成项。
 
 当前 .NET Framework 组件仍有路径长度限制。使用较短的开发和测试目录；不承诺任意长度路径。测试数据使用副本，清理测试不以真实用户数据为目标。
+
+1.2.0 的错误列表双击、环境检查菜单和新增字段在实际 VS 宿主中的交互/视觉验收，需要独立 Windows 会话或虚拟机。本轮后台测试不代写这些 GUI 场景为已通过。

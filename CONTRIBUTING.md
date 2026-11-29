@@ -32,6 +32,9 @@ Debug 输出位于独立目录，公开打包仍固定读取 Release 输出。GU
 python tests/Test-Repository.py --package
 python tests/Test-Runtime.py
 python tests/Test-Configuration.py
+python tests/Test-CompilerOptions.py
+python tests/Test-Diagnostics.py
+python tests/Test-Options.py
 python tests/Test-Universal.py
 python tests/Test-Standalone.py
 git diff --check

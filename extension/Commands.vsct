@@ -6,10 +6,11 @@
     <Buttons>
       <Button guid="guidCommands" id="ToggleMode" priority="0x0100" type="Button"><Parent guid="guidCommands" id="ToolsGroup" /><CommandFlag>TextChanges</CommandFlag><Strings><ButtonText>VS Current File: 切换当前文件/原生项目模式</ButtonText><CommandName>VSCurrentFile.ToggleMode</CommandName></Strings></Button>
       <Button guid="guidCommands" id="Settings" priority="0x0101" type="Button"><Parent guid="guidCommands" id="ToolsGroup" /><Strings><ButtonText>VS Current File 设置...</ButtonText><CommandName>VSCurrentFile.Settings</CommandName></Strings></Button>
+      <Button guid="guidCommands" id="Doctor" priority="0x0102" type="Button"><Parent guid="guidCommands" id="ToolsGroup" /><Strings><ButtonText>VS Current File 环境检查…</ButtonText><CommandName>VSCurrentFile.Doctor</CommandName></Strings></Button>
     </Buttons>
   </Commands>
   <Symbols>
     <GuidSymbol name="guidPackage" value="{a36efc52-bacd-4bd5-adc2-68a95dd5e0aa}" />
-    <GuidSymbol name="guidCommands" value="{d9487cc5-8f34-4b13-af4e-4d17fdf9c981}"><IDSymbol name="ToolsGroup" value="0x1020" /><IDSymbol name="ToggleMode" value="0x0100" /><IDSymbol name="Settings" value="0x0101" /></GuidSymbol>
+    <GuidSymbol name="guidCommands" value="{d9487cc5-8f34-4b13-af4e-4d17fdf9c981}"><IDSymbol name="ToolsGroup" value="0x1020" /><IDSymbol name="ToggleMode" value="0x0100" /><IDSymbol name="Settings" value="0x0101" /><IDSymbol name="Doctor" value="0x0102" /></GuidSymbol>
   </Symbols>
 </CommandTable>
