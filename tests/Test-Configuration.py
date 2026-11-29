@@ -3,6 +3,8 @@ from pathlib import Path
 import json
 import os
 import subprocess
+
+CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 import tempfile
 import xml.etree.ElementTree as ET
 
@@ -21,7 +23,7 @@ def main():
     report = OUT / 'results.json'
     report.write_text(json.dumps({'success': False, 'passed': []}), encoding='utf-8')
     vswhere = Path(os.environ['ProgramFiles(x86)']) / 'Microsoft Visual Studio/Installer/vswhere.exe'
-    vs = subprocess.check_output([str(vswhere), '-latest', '-products', '*', '-version', '[18.0,19.0)', '-property', 'installationPath'], encoding='utf-8').strip()
+    vs = subprocess.check_output([str(vswhere), '-latest', '-products', '*', '-version', '[18.0,19.0)', '-property', 'installationPath'], encoding='utf-8', creationflags=CREATE_NO_WINDOW).strip()
 
     def record(name):
         passed.append(name); print('PASS:', name, flush=True)
@@ -32,7 +34,7 @@ def main():
             workspace = temp / '工作区 & space'; source_dir = workspace / 'src'; source_dir.mkdir(parents=True)
             custom = temp / '自定义 & cwd'; custom.mkdir()
             expected_version = ET.parse(ROOT / 'extension/source.extension.vsixmanifest').find('{*}Metadata/{*}Identity').get('Version')
-            version = subprocess.run([str(HELPER), '--version'], cwd=temp, capture_output=True, timeout=5)
+            version = subprocess.run([str(HELPER), '--version'], cwd=temp, capture_output=True, timeout=5, creationflags=CREATE_NO_WINDOW)
             assert version.returncode == 0 and version.stdout.decode('utf-8').strip() == expected_version
             record('stateless helper version matches VSIX manifest')
 
@@ -40,7 +42,7 @@ def main():
                 result = state / 'Requests' / (os.urandom(8).hex() + '.json')
                 p = subprocess.run([str(HELPER), 'build', '--source', str(source), '--configuration', 'Debug',
                                     '--vs', vs, '--result', str(result), '--state', str(state), *map(str, extra)],
-                                   capture_output=True, timeout=90)
+                                   capture_output=True, timeout=90, creationflags=CREATE_NO_WINDOW)
                 data = json.loads(result.read_text('utf-8-sig'))
                 assert (p.returncode == 0) == success and data['success'] == success, 'Unexpected build outcome'
                 if not success:
@@ -51,14 +53,14 @@ def main():
             c.write_text('#include <stdio.h>\nint main(void){printf("%ld",(long)__STDC_VERSION__);return 0;}\n', encoding='utf-8')
             for standard, expected in [('c11', '201112'), ('c17', '201710')]:
                 data = build(c, ['--c-standard', standard])
-                output = subprocess.check_output([data['executable']], cwd=data['workingDirectory'], timeout=5).decode().strip()
+                output = subprocess.check_output([data['executable']], cwd=data['workingDirectory'], timeout=5, creationflags=CREATE_NO_WINDOW).decode().strip()
                 assert output == expected, 'C standard switch did not reach MSVC'
                 record('real MSVC ' + standard)
             cpp = source_dir / 'standard.cpp'
             cpp.write_text('#include <iostream>\nint main(){std::cout<<_MSVC_LANG;return 0;}\n', encoding='utf-8')
             for standard, expected in [('c++14', '201402'), ('c++17', '201703'), ('c++20', '202002')]:
                 data = build(cpp, ['--cpp-standard', standard])
-                output = subprocess.check_output([data['executable']], cwd=data['workingDirectory'], timeout=5).decode().strip()
+                output = subprocess.check_output([data['executable']], cwd=data['workingDirectory'], timeout=5, creationflags=CREATE_NO_WINDOW).decode().strip()
                 assert output == expected, 'C++ standard switch did not reach MSVC'
                 record('real MSVC ' + standard)
             default = build(c)
@@ -83,7 +85,7 @@ int wmain(int argc,wchar_t** argv){wchar_t cwd[32768];GetCurrentDirectoryW(32768
             raw_arguments = r'plain "中文 空格" "quote\"value" "" "%PATH%" "&"'
             ps = Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
             script = "[Console]::OutputEncoding=New-Object Text.UTF8Encoding($false); $s=New-Object Diagnostics.ProcessStartInfo; $s.FileName=" + quote(data['executable']) + "; $s.Arguments=" + quote(raw_arguments) + "; $s.WorkingDirectory=" + quote(custom) + "; $s.UseShellExecute=$false; $s.CreateNoWindow=$true; $s.RedirectStandardOutput=$true; $s.StandardOutputEncoding=[Text.Encoding]::UTF8; $p=[Diagnostics.Process]::Start($s); $text=$p.StandardOutput.ReadToEnd(); $p.WaitForExit(); [Console]::Write($text); exit $p.ExitCode"
-            p = subprocess.run([str(ps), '-NoProfile', '-NonInteractive', '-Command', script], capture_output=True, timeout=15)
+            p = subprocess.run([str(ps), '-NoProfile', '-NonInteractive', '-Command', script], capture_output=True, timeout=15, creationflags=CREATE_NO_WINDOW)
             assert p.returncode == 0
             lines = p.stdout.decode('utf-8').splitlines()
             assert lines == [str(custom), 'plain', '中文 空格', 'quote"value', '', '%PATH%', '&'], 'Windows raw argument transport changed values'

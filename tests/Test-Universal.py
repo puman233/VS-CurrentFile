@@ -27,7 +27,7 @@ kernel.CloseHandle.argtypes = [wintypes.HANDLE]
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     vswhere = Path(os.environ['ProgramFiles(x86)']) / 'Microsoft Visual Studio/Installer/vswhere.exe'
-    vs = subprocess.check_output([str(vswhere), '-latest', '-products', '*', '-version', '[18.0,19.0)', '-property', 'installationPath'], encoding='utf-8').strip()
+    vs = subprocess.check_output([str(vswhere), '-latest', '-products', '*', '-version', '[18.0,19.0)', '-property', 'installationPath'], encoding='utf-8', creationflags=CREATE_NO_WINDOW).strip()
     passed = []
 
     def record(name):
