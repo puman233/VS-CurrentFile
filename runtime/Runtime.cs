@@ -154,11 +154,11 @@ namespace VSCurrentFile
                     var compileTimer = Stopwatch.StartNew();
                     try
                     {
-                        int code = Toolchain.Run(toolchain.Compiler, common + userOptions + (isC ? "/TC /std:" + cStandard + " " : "/TP /std:" + cppStandard + " /EHsc ") + Store.Quote(source) + " /Fo" + Store.Quote(obj), dir, toolchain.Environment, output);
+                        int code = Toolchain.Run(toolchain.Compiler, common + userOptions + (isC ? "/TC /std:" + cStandard + " " : "/TP /std:" + cppStandard + " /EHsc ") + Store.Quote(source) + " /Fo" + Store.Quote(obj), dir, toolchain.Environment, output, unicodeOutput: true);
                         if (code != 0) throw new InvalidOperationException("Compilation failed; correct the reported source errors and build again.");
                         string console = Path.Combine(Path.GetDirectoryName(typeof(Builder).Assembly.Location), "ConsoleUtf8.c");
                         // Extension-owned support code never inherits user macros or include directories.
-                        code = Toolchain.Run(toolchain.Compiler, common + "/TC " + Store.Quote(console) + " /Fo" + Store.Quote(consoleObj), dir, toolchain.Environment, output);
+                        code = Toolchain.Run(toolchain.Compiler, common + "/TC " + Store.Quote(console) + " /Fo" + Store.Quote(consoleObj), dir, toolchain.Environment, output, unicodeOutput: true);
                         if (code != 0) throw new InvalidOperationException("Console support compilation failed; repair the extension payload or C++ workload.");
                     }
                     finally { result.timings.compileMs = compileTimer.Elapsed.TotalMilliseconds; }
@@ -168,7 +168,7 @@ namespace VSCurrentFile
                     try
                     {
                         int code = Toolchain.Run(toolchain.Linker, "/nologo /DEBUG /SUBSYSTEM:CONSOLE /OUT:" + Store.Quote(record.Executable) +
-                            " /PDB:" + Store.Quote(Path.Combine(dir, "program.pdb")) + " " + Store.Quote(obj) + " " + Store.Quote(consoleObj), dir, toolchain.Environment, output);
+                            " /PDB:" + Store.Quote(Path.Combine(dir, "program.pdb")) + " " + Store.Quote(obj) + " " + Store.Quote(consoleObj), dir, toolchain.Environment, output, unicodeOutput: true);
                         if (code != 0 || !File.Exists(record.Executable)) throw new InvalidOperationException("Link failed. This mode requires a standalone main; use native project mode for multi-source programs.");
                     }
                     finally { result.timings.linkMs = linkTimer.Elapsed.TotalMilliseconds; }
