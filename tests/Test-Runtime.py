@@ -20,10 +20,14 @@ def quote(value):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--case', choices=['cleanup', 'settings', 'all'], default='all')
+    parser.add_argument('--helper', type=Path, default=HELPER, help='Use an isolated compiled payload for targeted auditing.')
+    parser.add_argument('--out', type=Path, default=OUT, help='Directory for isolated fixtures and results.')
     args = parser.parse_args()
-    OUT.mkdir(parents=True, exist_ok=True)
+    helper = args.helper.resolve()
+    output = args.out.resolve()
+    output.mkdir(parents=True, exist_ok=True)
     passed = []
-    report = OUT / 'results.json'
+    report = output / 'results.json'
     report.write_text(json.dumps({'success': False, 'passed': []}), encoding='utf-8')
 
     def record(name):
@@ -31,17 +35,17 @@ def main():
         print('PASS:', name, flush=True)
 
     def command(*arguments):
-        return subprocess.run([str(HELPER), *map(str, arguments)], capture_output=True, timeout=15,
+        return subprocess.run([str(helper), *map(str, arguments)], capture_output=True, timeout=15,
                               creationflags=CREATE_NO_WINDOW)
 
     def settings(state, script):
-        prefix = "$ErrorActionPreference='Stop'; [void][Reflection.Assembly]::LoadFrom(" + quote(HELPER) + "); $root=" + quote(state) + "; "
+        prefix = "$ErrorActionPreference='Stop'; [void][Reflection.Assembly]::LoadFrom(" + quote(helper) + "); $root=" + quote(state) + "; "
         p = subprocess.run([str(PS), '-NoProfile', '-NonInteractive', '-Command', prefix + script],
                            capture_output=True, timeout=20, creationflags=CREATE_NO_WINDOW)
         assert p.returncode == 0, 'Settings regression failed in isolated fixture: ' + p.stderr.decode('utf-8', errors='replace')
 
     try:
-        with tempfile.TemporaryDirectory(prefix='case-', dir=OUT) as temporary:
+        with tempfile.TemporaryDirectory(prefix='case-', dir=output) as temporary:
             temp = Path(temporary)
             if args.case in ('cleanup', 'all'):
                 state = temp / 'cleanup'
@@ -67,6 +71,31 @@ def main():
                     backups = list((state / 'Backups').glob('*.json'))
                     assert len(backups) == 1 and backups[0].read_text('utf-8') == raw
                 record('invalid and null settings backed up and recovered into native mode')
+                invalid_types = [
+                    ('arguments-number', {'SchemaVersion': 3, 'Defaults': {'Arguments': 123}}),
+                    ('arguments-boolean', {'SchemaVersion': 3, 'Defaults': {'Arguments': True}}),
+                    ('lowercase-arguments-number', {'SchemaVersion': 3, 'defaults': {'arguments': 123}}),
+                    ('include-number', {'SchemaVersion': 3, 'Defaults': {'IncludeDirectories': 0}}),
+                    ('definition-boolean', {'SchemaVersion': 3, 'Defaults': {'PreprocessorDefinitions': True}}),
+                    ('delete-string', {'SchemaVersion': 3, 'Defaults': {'DeleteExeOnExit': 'false'}}),
+                    ('workspace-arguments-number', {'SchemaVersion': 3, 'WorkspaceOverrides': {str(temp / 'typed-workspace'): {'Arguments': 123}}}),
+                    ('directory-path-number', {'SchemaVersion': 3, 'Defaults': {'WorkingDirectory': {'Kind': 'Source', 'CustomPath': 123}}}),
+                    ('version-two-arguments-number', {'SchemaVersion': 2, 'Defaults': {'Arguments': 123}}),
+                    ('legacy-delete-string', {'DeleteExeOnExit': 'false'}),
+                    ('legacy-workspace-string', {'Workspaces': {str(temp / 'typed-workspace'): 'true'}}),
+                    ('ambiguous-schema-identical', {'SchemaVersion': 3, 'schemaversion': 3}),
+                    ('ambiguous-schema-versions', {'SchemaVersion': 2, 'SCHEMAVERSION': 3}),
+                    ('missing-schema-lowercase-defaults', {'defaults': {'Mode': 'CurrentFile'}}),
+                    ('missing-schema-lowercase-workspaces', {'workspaceoverrides': {str(temp / 'typed-workspace'): {'Mode': 'CurrentFile'}}}),
+                ]
+                for name, data in invalid_types:
+                    state = temp / name; state.mkdir()
+                    raw = json.dumps(data)
+                    (state / 'settings.json').write_text(raw, encoding='utf-8')
+                    settings(state, "$s=[VSCurrentFile.UserSettings]::Load($root); if ($s.CurrentFile($null) -or !$s.Warning) {throw 'Invalid JSON field type was silently coerced'}; [void][VSCurrentFile.UserSettings]::Load($root)")
+                    backups = list((state / 'Backups').glob('*.json'))
+                    assert len(backups) == 1 and backups[0].read_text('utf-8') == raw, 'Type recovery must back up the exact original once'
+                record('wrong JSON field types and ambiguous/missing schema keys recover safely without silently enabling altered settings')
                 state = temp / 'legacy'; state.mkdir()
                 workspace = str(temp / 'workspace-one')
                 raw = json.dumps({'Configuration': 'Release', 'DeleteExeOnExit': False,
@@ -98,6 +127,14 @@ def main():
                 backups = list((state / 'Backups').glob('*.json'))
                 assert len(backups) == 1 and backups[0].read_text('utf-8') == raw
                 record('schema two migrates every existing field and workspace override once; new global fields empty and local fields inherit')
+
+                state = temp / 'schema-case'; state.mkdir()
+                raw = json.dumps({'sChEmAvErSiOn': 3, 'dEfAuLtS': {'Mode': 'NativeProject', 'Arguments': 'GLOBAL'},
+                                  'wOrKsPaCeOvErRiDeS': {workspace: {'Mode': 'CurrentFile', 'Arguments': ''}}})
+                (state / 'settings.json').write_text(raw, encoding='utf-8')
+                settings(state, "$s=[VSCurrentFile.UserSettings]::Load($root); if ($s.SchemaVersion -ne 3 -or $s.Warning -or $s.Resolve($null).Mode -ne 'NativeProject' -or !$s.CurrentFile(" + quote(workspace) + ") -or $s.Resolve(" + quote(workspace) + ").Arguments -ne '') {throw 'Case-insensitive schema binding changed settings'}")
+                assert (state / 'settings.json').read_text('utf-8') == raw and not (state / 'Backups').exists()
+                record('single case-variant schema and structure keys bind without backup or rewriting')
 
                 state = temp / 'inheritance'
                 settings(state, r'''
@@ -157,9 +194,16 @@ if (![VSCurrentFile.UserSettings]::Load($root).CurrentFile($w)) {throw 'Workspac
 ''')
                 record('interleaved sessions merge fields; drafts do not save; launch snapshots and workspaces isolated')
 
-                for version in (4, 999):
-                    state = temp / f'future-{version}'; state.mkdir()
-                    raw = json.dumps({'SchemaVersion': version, 'Untouched': True})
+                future_documents = [{'SchemaVersion': version, 'Untouched': True}
+                                    for version in (4, 999, 2147483648, 9223372036854775808, 1e30)]
+                future_documents.extend([
+                    {'schemaversion': 2147483648, 'defaults': {'Mode': 'NativeProject'}},
+                    {'SchemaVersion': 3, 'SCHEMAVERSION': 999},
+                    {'SchemaVersion': 'invalid', 'schemaVersion': 2147483648},
+                ])
+                for index, document in enumerate(future_documents):
+                    state = temp / f'future-{index}'; state.mkdir()
+                    raw = json.dumps(document)
                     (state / 'settings.json').write_text(raw, encoding='utf-8')
                     settings(state, "$blocked=$false; try {[void][VSCurrentFile.UserSettings]::Load($root)} catch {$blocked=$true}; if (!$blocked) {throw 'Future schema accepted'}; $blocked=$false; try {[void][VSCurrentFile.SettingsStore]::Update($root,[Action[VSCurrentFile.UserSettings]]{param($d) $d.Defaults.IncludeDirectories='../new'})} catch {$blocked=$true}; if (!$blocked) {throw 'Future schema overwritten'}")
                     assert (state / 'settings.json').read_text('utf-8') == raw and not (state / 'Backups').exists()
@@ -178,7 +222,7 @@ if ([VSCurrentFile.UserSettings]::Load($root).Resolve($null).Arguments -ne 'RETR
 ''')
                 record('future schemas untouched; write failure retains original and draft; retry succeeds')
                 state = temp / 'processes'; state.mkdir()
-                prefix = "$ErrorActionPreference='Stop'; [void][Reflection.Assembly]::LoadFrom(" + quote(HELPER) + "); $root=" + quote(state) + "; "
+                prefix = "$ErrorActionPreference='Stop'; [void][Reflection.Assembly]::LoadFrom(" + quote(helper) + "); $root=" + quote(state) + "; "
                 processes = []
                 for name, assignment in [('a', "$s.Draft.Defaults.CStandard='c11'; $s.Draft.Defaults.IncludeDirectories='../a'; $s.Local().IncludeDirectories=''"), ('b', "$s.Draft.Defaults.Configuration='Release'; $s.Draft.Defaults.PreprocessorDefinitions='MERGED=1'; $s.Local().PreprocessorDefinitions='LOCAL=2'")]:
                     body = "$s=New-Object VSCurrentFile.SettingsSession($root,(Join-Path $root 'workspace')); " + assignment + "; [IO.File]::WriteAllText((Join-Path $root 'ready-" + name + "'),'ready'); $deadline=[DateTime]::UtcNow.AddSeconds(10); while (!(Test-Path (Join-Path $root 'ready-a')) -or !(Test-Path (Join-Path $root 'ready-b'))) {if ([DateTime]::UtcNow -gt $deadline) {throw 'Barrier timeout'}; Start-Sleep -Milliseconds 20}; $s.Apply()"
