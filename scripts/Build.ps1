@@ -53,4 +53,8 @@ $vsix = Join-Path $output 'CLearn.CurrentFile.vsix'
     -files (Join-Path $output 'files.json') -is64BitBuild -setupProductArch amd64 `
     -targetSdkVersion $version -vsixSchemaPath (Join-Path $tools 'tools\VSSDK\schemas')
 if ($LASTEXITCODE -ne 0) { throw 'Official VSIX packaging validation failed.' }
+# Release metadata and payload are checked separately by Test-Repository.py.
+$sha256 = (Get-FileHash -LiteralPath $vsix -Algorithm SHA256).Hash.ToLowerInvariant()
+[IO.File]::WriteAllText(($vsix + '.sha256'), ($sha256 + '  ' + [IO.Path]::GetFileName($vsix) + "`n"), (New-Object Text.UTF8Encoding($false)))
 Write-Output "VSIX: $vsix"
+Write-Output "SHA256: $sha256"
