@@ -1,5 +1,7 @@
 using System;
 using System.ComponentModel.Design;
+using System.Collections.Generic;
+using System.Globalization;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -11,6 +13,7 @@ using Microsoft.VisualStudio;
 using Microsoft.VisualStudio.OLE.Interop;
 using Microsoft.VisualStudio.Shell;
 using Microsoft.VisualStudio.Shell.Interop;
+using Microsoft.VisualStudio.TextManager.Interop;
 using VSCurrentFile;
 using Microsoft.VisualStudio.ComponentModelHost;
 using Microsoft.VisualStudio.Workspace.VSIntegration.Contracts;
@@ -22,7 +25,7 @@ namespace CLearn
 {
     [Guid(PackageId)]
     [PackageRegistration(UseManagedResourcesOnly = true, AllowsBackgroundLoading = true)]
-    [ProvideMenuResource("Menus.ctmenu", 3)]
+    [ProvideMenuResource("Menus.ctmenu", 4)]
     [ProvideOptionPage(typeof(CurrentFileOptions), "VS Current File", "General", 0, 0, true)]
     public sealed class CurrentFilePackage : AsyncPackage, IOleCommandTarget
     {
@@ -32,8 +35,9 @@ namespace CLearn
         private IVsRegisterPriorityCommandTarget router;
         private IVsOutputWindowPane output;
         private OleMenuCommandService menus;
+        private ErrorListProvider errors;
         private uint cookie;
-        private bool busy, disposed;
+        private bool busy, doctorBusy, disposed;
         private readonly string root = Store.DefaultRoot;
         private string Helper => Path.Combine(Path.GetDirectoryName(GetType().Assembly.Location), "VSCurrentFile.Build.exe");
         internal static CurrentFilePackage Instance { get; private set; }
@@ -46,6 +50,10 @@ namespace CLearn
             var windows = (IVsOutputWindow)await GetServiceAsync(typeof(SVsOutputWindow));
             Guid pane = new Guid("8b56b47f-957d-4642-881c-323df7bcb270");
             windows.CreatePane(ref pane, "VS Current File", 1, 0); windows.GetPane(ref pane, out output);
+            errors = new ErrorListProvider(this) {
+                ProviderGuid = new Guid("64c98123-dd98-4dfe-ad19-44e4fdf76981"), ProviderName = "VS Current File",
+                MaintainInitialTaskOrder = true
+            };
             router = (IVsRegisterPriorityCommandTarget)await GetServiceAsync(typeof(SVsRegisterPriorityCommandTarget));
             ErrorHandler.ThrowOnFailure(router.RegisterPriorityCommandTarget(0, this, out cookie));
             var menu = menus = (OleMenuCommandService)await GetServiceAsync(typeof(IMenuCommandService));
@@ -56,6 +64,13 @@ namespace CLearn
             };
             menu.AddCommand(toggle);
             menu.AddCommand(new OleMenuCommand((s, e) => ShowOptionPage(typeof(CurrentFileOptions)), new CommandID(Commands, 0x0101)));
+            var doctor = new OleMenuCommand((s, e) => {
+                if (doctorBusy) return;
+                doctorBusy = true;
+                _ = JoinableTaskFactory.RunAsync(CheckEnvironmentAsync);
+            }, new CommandID(Commands, 0x0102));
+            doctor.BeforeQueryStatus += (s, e) => doctor.Enabled = !doctorBusy;
+            menu.AddCommand(doctor);
             // Preserve existing launch bindings. Only copy a legacy restore backup when one is discovered.
             TryCopyLegacyBackup(dte.ActiveDocument?.FullName);
             _ = JoinableTaskFactory.RunAsync(() => SweepAsync(false));
@@ -165,6 +180,7 @@ namespace CLearn
             try
             {
                 await JoinableTaskFactory.SwitchToMainThreadAsync(); output.Activate();
+                errors.Tasks.Clear();
                 if (!document.Saved)
                 {
                     // Use the editor save contract so read-only/Save As prompts remain
@@ -186,12 +202,19 @@ namespace CLearn
                 Directory.CreateDirectory(Path.GetDirectoryName(request));
                 Write("\n[Current file] " + source + "\n[Mode] " + (debug ? "Debug" : "Run") + " / " + settings.Configuration + "\n");
                 Store.Audit(root, new { phase = "build", source, debug, configuration = settings.Configuration, utc = DateTime.UtcNow });
-                int code = await Task.Run(() => RunHelper(new[] { "build", "--source", source, "--configuration", settings.Configuration, "--vs", vsRoot, "--result", request, "--c-standard", settings.CStandard, "--cpp-standard", settings.CppStandard, "--working-directory", workingDirectory }, true));
+                var arguments = new List<string> { "build", "--source", source, "--configuration", settings.Configuration, "--vs", vsRoot, "--result", request, "--c-standard", settings.CStandard, "--cpp-standard", settings.CppStandard, "--working-directory", workingDirectory };
+                foreach (string directory in CompilerOptions.ParseLines(settings.IncludeDirectories)) { arguments.Add("--include"); arguments.Add(directory); }
+                foreach (string definition in CompilerOptions.ParseLines(settings.PreprocessorDefinitions)) { arguments.Add("--define"); arguments.Add(definition); }
+                int code = await Task.Run(() => RunHelper(arguments.ToArray(), true));
                 await JoinableTaskFactory.SwitchToMainThreadAsync();
                 if (disposed) return;
-                if (code != 0 || !File.Exists(request)) throw new InvalidOperationException("Build failed; no previous executable was started. See VS Current File output.");
+                if (!File.Exists(request)) throw new InvalidOperationException("Build failed without a result; no previous executable was started. See VS Current File output.");
                 var built = Store.Read<BuildResult>(request);
-                if (!built.success || !File.Exists(built.executable) || !string.Equals(built.source, source, StringComparison.OrdinalIgnoreCase) || built.configuration != settings.Configuration || !string.Equals(built.workingDirectory, workingDirectory, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("Build result does not match the captured source.");
+                if (built == null || !string.Equals(built.source, source, StringComparison.OrdinalIgnoreCase) || built.configuration != settings.Configuration) throw new InvalidOperationException("Build result does not match the captured source.");
+                ShowDiagnostics(built.diagnostics);
+                if (built.timings != null) Write("[Timing] environment " + Milliseconds(built.timings.environmentMs) + " ms; compile " + Milliseconds(built.timings.compileMs) + " ms; link " + Milliseconds(built.timings.linkMs) + " ms; total " + Milliseconds(built.timings.totalMs) + " ms.\n");
+                if (code != 0 || !built.success) throw new InvalidOperationException("Build failed; no previous executable was started. See VS Current File output and Error List.");
+                if (!File.Exists(built.executable) || !string.Equals(built.workingDirectory, workingDirectory, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("Build result does not match the captured source or working directory.");
                 Store.Within(built.executable, Path.Combine(root, "Cache"));
                 if (dte.Debugger.CurrentMode != dbgDebugMode.dbgDesignMode) throw new InvalidOperationException("Another debug session started; launch cancelled.");
                 var debugger = (IVsDebugger4)await GetServiceAsync(typeof(SVsShellDebugger));
@@ -220,6 +243,71 @@ namespace CLearn
                 Store.Audit(root, new { phase = "blocked", source, debug, message = ex.Message, utc = DateTime.UtcNow });
             }
             finally { await JoinableTaskFactory.SwitchToMainThreadAsync(); busy = false; }
+        }
+        private static string Milliseconds(double value) => value.ToString("0.0", CultureInfo.InvariantCulture);
+        internal static ErrorTask CreateDiagnosticTask(BuildDiagnostic diagnostic)
+        {
+            if (diagnostic == null) throw new ArgumentNullException(nameof(diagnostic));
+            return new ErrorTask {
+                Category = TaskCategory.BuildCompile,
+                ErrorCategory = diagnostic.severity == "warning" ? TaskErrorCategory.Warning : diagnostic.severity == "message" ? TaskErrorCategory.Message : TaskErrorCategory.Error,
+                Text = (string.IsNullOrEmpty(diagnostic.code) ? "" : diagnostic.code + ": ") + diagnostic.message,
+                Document = diagnostic.file ?? "", Line = diagnostic.line > 0 ? diagnostic.line - 1 : -1,
+                Column = diagnostic.column > 0 ? diagnostic.column - 1 : -1
+            };
+        }
+        private void ShowDiagnostics(List<BuildDiagnostic> diagnostics)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            if (errors == null || diagnostics == null) return;
+            foreach (var diagnostic in diagnostics)
+            {
+                if (diagnostic == null) continue;
+                var task = CreateDiagnosticTask(diagnostic);
+                if (!string.IsNullOrEmpty(diagnostic.file) && diagnostic.line > 0) task.Navigate += NavigateDiagnostic;
+                errors.Tasks.Add(task);
+            }
+            if (errors.Tasks.Count > 0) errors.Show();
+        }
+        private void NavigateDiagnostic(object sender, EventArgs e)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            var task = sender as ErrorTask;
+            if (disposed || task == null || string.IsNullOrEmpty(task.Document)) return;
+            try {
+                IVsUIHierarchy hierarchy; uint item; IVsWindowFrame frame; IVsTextView view;
+                // Use the native editor view directly. Task rows and IVsTextView coordinates are zero-based.
+                VsShellUtilities.OpenDocument(this, task.Document, VSConstants.LOGVIEWID_Code, out hierarchy, out item, out frame, out view);
+                if (frame != null) ErrorHandler.ThrowOnFailure(frame.Show());
+                if (view != null && task.Line >= 0) {
+                    ErrorHandler.ThrowOnFailure(view.SetCaretPos(task.Line, Math.Max(0, task.Column)));
+                    ErrorHandler.ThrowOnFailure(view.CenterLines(task.Line, 1));
+                }
+            }
+            catch (Exception ex) { Write("[Navigation] " + ex.Message + "\n"); }
+        }
+        private async Task CheckEnvironmentAsync()
+        {
+            try {
+                await JoinableTaskFactory.SwitchToMainThreadAsync();
+                output.Activate();
+                string vsRoot = Directory.GetParent(Directory.GetParent(dte.FullName).FullName).Parent.FullName;
+                string request = Path.Combine(root, "Requests", Guid.NewGuid().ToString("N") + ".json");
+                Directory.CreateDirectory(Path.GetDirectoryName(request));
+                Write("\n[Environment check] Checking the registered VS installation, MSVC x64 and Windows SDK.\n");
+                int code = await Task.Run(() => RunHelper(new[] { "doctor", "--vs", vsRoot, "--result", request }, true));
+                await JoinableTaskFactory.SwitchToMainThreadAsync();
+                if (disposed) return;
+                if (!File.Exists(request)) throw new InvalidOperationException("Environment check returned no report. See the helper output above.");
+                var report = Store.Read<HealthReport>(request);
+                if (report == null) throw new InvalidOperationException("Environment check returned an unreadable report.");
+                Write("[Environment] " + (report.success && code == 0 ? "Ready" : "Needs attention") + " / VS Current File " + report.version + " / compiler " + (report.compilerVersion ?? "unavailable") + "\n");
+                if (report.checks != null) foreach (var check in report.checks) {
+                    if (check != null) Write("[" + (check.success ? "OK" : "Action") + "] " + check.code + ": " + check.message + "\n");
+                }
+            }
+            catch (Exception ex) { await JoinableTaskFactory.SwitchToMainThreadAsync(); if (!disposed) Write("[Environment check] " + ex.Message + "\n"); }
+            finally { await JoinableTaskFactory.SwitchToMainThreadAsync(); doctorBusy = false; }
         }
         private int RunHelper(string[] args, bool capture)
         {
@@ -256,6 +344,7 @@ namespace CLearn
         protected override void Dispose(bool disposing)
         {
             disposed = true; if (Instance == this) Instance = null;
+            if (disposing) { errors?.Dispose(); errors = null; }
             if (disposing && cookie != 0 && ThreadHelper.CheckAccess()) router?.UnregisterPriorityCommandTarget(cookie);
             base.Dispose(disposing);
         }

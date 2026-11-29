@@ -6,6 +6,8 @@ import json
 import re
 import struct
 import subprocess
+
+CREATE_NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 import sys
 from urllib.parse import unquote, urlsplit
 import xml.etree.ElementTree as ET
@@ -24,7 +26,7 @@ PAYLOAD = {
 
 def source_files():
     result = subprocess.run(['git', 'ls-files', '-z', '--cached', '--others', '--exclude-standard'],
-                            cwd=ROOT, stdout=subprocess.PIPE, check=True)
+                            cwd=ROOT, stdout=subprocess.PIPE, check=True, creationflags=CREATE_NO_WINDOW)
     return sorted({name.decode('utf-8') for name in result.stdout.split(b'\0') if name})
 
 
@@ -79,7 +81,7 @@ def main():
             fail('No Git source files found')
         selected_ignored = subprocess.run(
             ['git', 'check-ignore', '--no-index', '-z', '--stdin'], cwd=ROOT,
-            input=('\0'.join(names) + '\0').encode('utf-8'), stdout=subprocess.PIPE)
+            input=('\0'.join(names) + '\0').encode('utf-8'), stdout=subprocess.PIPE, creationflags=CREATE_NO_WINDOW)
         if selected_ignored.returncode not in (0, 1):
             raise RuntimeError('Could not check publishable file selection')
         for name in selected_ignored.stdout.split(b'\0'):
@@ -126,7 +128,7 @@ def main():
                   'launch-events.jsonl', 'probe.pfx', 'probe.log', '.env.example']
         ignored = subprocess.run(['git', 'check-ignore', '--no-index', '-z', '--stdin'], cwd=ROOT,
                                  input=('\0'.join(probes) + '\0').encode('utf-8'),
-                                 stdout=subprocess.PIPE, check=False)
+                                 stdout=subprocess.PIPE, check=False, creationflags=CREATE_NO_WINDOW)
         if ignored.returncode not in (0, 1):
             raise RuntimeError('git check-ignore failed')
         actual = {name.decode('utf-8') for name in ignored.stdout.split(b'\0') if name}

@@ -15,7 +15,7 @@ namespace VSCurrentFile
         public DirectorySettings Copy() => new DirectorySettings { Kind = Kind, CustomPath = CustomPath };
     }
 
-    // Null means inherit. Defaults and overrides share the same seven-field interface.
+    // Null means inherit. An empty string is an explicit workspace override.
     public sealed class SettingsValues
     {
         public string Mode { get; set; }
@@ -23,12 +23,15 @@ namespace VSCurrentFile
         public string CStandard { get; set; }
         public string CppStandard { get; set; }
         public string Arguments { get; set; }
+        public string IncludeDirectories { get; set; }
+        public string PreprocessorDefinitions { get; set; }
         public DirectorySettings WorkingDirectory { get; set; }
         public bool? DeleteExeOnExit { get; set; }
         public static readonly PropertyInfo[] Fields = typeof(SettingsValues).GetProperties(BindingFlags.Public | BindingFlags.Instance);
         public static SettingsValues Factory() => new SettingsValues {
             Mode = "CurrentFile", Configuration = "Debug", CStandard = "c17", CppStandard = "c++20",
-            Arguments = "", WorkingDirectory = new DirectorySettings(), DeleteExeOnExit = true
+            Arguments = "", IncludeDirectories = "", PreprocessorDefinitions = "",
+            WorkingDirectory = new DirectorySettings(), DeleteExeOnExit = true
         };
         public SettingsValues Copy()
         {
@@ -57,6 +60,8 @@ namespace VSCurrentFile
             if (value.CStandard != "c11" && value.CStandard != "c17") throw new SettingsValidationException("CStandard", "请选择 C11 或 C17。");
             if (!new[] { "c++14", "c++17", "c++20" }.Contains(value.CppStandard)) throw new SettingsValidationException("CppStandard", "请选择受支持的 C++ 标准。");
             if (value.Arguments == null || value.Arguments.IndexOfAny(new[] { '\0', '\r', '\n' }) >= 0) throw new SettingsValidationException("Arguments", "启动参数不能包含换行或空字符。");
+            CompilerOptions.ValidateIncludeText(value.IncludeDirectories);
+            CompilerOptions.ValidateDefinitionText(value.PreprocessorDefinitions);
             if (!value.DeleteExeOnExit.HasValue) throw new SettingsValidationException("DeleteExeOnExit", "请选择退出清理设置。");
             var directory = value.WorkingDirectory;
             if (directory == null || !new[] { "Source", "Workspace", "Custom" }.Contains(directory.Kind)) throw new SettingsValidationException("WorkingDirectory", "请选择工作目录类型。");
@@ -93,7 +98,7 @@ namespace VSCurrentFile
 
     public sealed class UserSettings
     {
-        public int SchemaVersion { get; set; } = 2;
+        public int SchemaVersion { get; set; } = 3;
         public SettingsValues Defaults { get; set; } = SettingsValues.Factory();
         public Dictionary<string, SettingsValues> WorkspaceOverrides { get; set; } = new Dictionary<string, SettingsValues>(StringComparer.OrdinalIgnoreCase);
         [ScriptIgnore] public string Warning { get; internal set; }
@@ -146,7 +151,7 @@ namespace VSCurrentFile
         });
         private static void Validate(UserSettings settings)
         {
-            if (settings.SchemaVersion != 2) throw new SettingsValidationException("Mode", "配置格式版本无效。");
+            if (settings.SchemaVersion != 3) throw new SettingsValidationException("Mode", "配置格式版本无效。");
             if (settings.Defaults == null || settings.WorkspaceOverrides == null) throw new SettingsValidationException("Mode", "配置结构不完整。");
             SettingsValues.Validate(settings.Resolve(null), false);
             var normalized = new Dictionary<string, SettingsValues>(StringComparer.OrdinalIgnoreCase);
@@ -176,9 +181,19 @@ namespace VSCurrentFile
                 {
                     if (!(version is int)) throw new ArgumentException("Invalid settings schema version.");
                     int schema = (int)version;
-                    if (schema > 2) throw new NotSupportedException("配置来自更新版本，当前版本不会覆盖它。请升级扩展。");
-                    if (schema != 2) throw new ArgumentException("Unknown settings schema.");
+                    if (schema > 3) throw new NotSupportedException("配置来自更新版本，当前版本不会覆盖它。请升级扩展。");
+                    if (schema != 2 && schema != 3) throw new ArgumentException("Unknown settings schema.");
                     result = serializer.Deserialize<UserSettings>(text);
+                    if (schema == 2)
+                    {
+                        legacy = true;
+                        result.SchemaVersion = 3;
+                        if (result.Defaults != null)
+                        {
+                            result.Defaults.IncludeDirectories = result.Defaults.IncludeDirectories ?? "";
+                            result.Defaults.PreprocessorDefinitions = result.Defaults.PreprocessorDefinitions ?? "";
+                        }
+                    }
                 }
                 else
                 {

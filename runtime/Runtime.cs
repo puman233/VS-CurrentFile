@@ -12,7 +12,7 @@ namespace VSCurrentFile
 {
     public static class Store
     {
-        public const string Version = "1.1.1";
+        public const string Version = "1.2.0";
         public static string DefaultRoot
         {
             get
@@ -82,6 +82,8 @@ namespace VSCurrentFile
         public string workingDirectory { get; set; }
         public string manifest { get; set; }
         public string error { get; set; }
+        public List<BuildDiagnostic> diagnostics { get; set; } = new List<BuildDiagnostic>();
+        public BuildTimings timings { get; set; } = new BuildTimings();
     }
     public sealed class RunRecord
     {
@@ -96,24 +98,24 @@ namespace VSCurrentFile
 
     public static class Builder
     {
-        private static int Run(string exe, string arguments, string cwd, IDictionary<string, string> environment, Action<string> log)
-        {
-            var start = new ProcessStartInfo(exe, arguments) { WorkingDirectory = cwd, UseShellExecute = false,
-                CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
-                StandardOutputEncoding = Encoding.Default, StandardErrorEncoding = Encoding.Default };
-            if (environment != null) foreach (var pair in environment) start.EnvironmentVariables[pair.Key] = pair.Value;
-            using (var process = new Process { StartInfo = start })
-            {
-                process.OutputDataReceived += (s, e) => { if (e.Data != null) log(e.Data); };
-                process.ErrorDataReceived += (s, e) => { if (e.Data != null) log(e.Data); };
-                process.Start(); process.BeginOutputReadLine(); process.BeginErrorReadLine(); process.WaitForExit(); return process.ExitCode;
-            }
-        }
         public static BuildResult Build(string source, string configuration, string vsRoot, string root, Action<string> log,
-            string cStandard = "c17", string cppStandard = "c++20", string workingDirectory = null)
+            string cStandard = "c17", string cppStandard = "c++20", string workingDirectory = null,
+            IEnumerable<string> includeDirectories = null, IEnumerable<string> definitions = null)
         {
             var result = new BuildResult { success = false, source = source, configuration = configuration };
+            var total = Stopwatch.StartNew();
             string manifest = null; RunRecord record = null;
+            string stage = "prepare";
+            object outputGate = new object();
+            Action<string> output = line => {
+                lock (outputGate)
+                {
+                    var diagnostic = DiagnosticParser.Parse(line);
+                    if (diagnostic != null) result.diagnostics.Add(diagnostic);
+                    // Both redirected streams retain every original line, serialized for the caller's output sink.
+                    try { log?.Invoke(line); } catch { /* Output sinks must not change build/launch decisions. */ }
+                }
+            };
             try
             {
                 source = Path.GetFullPath(source); result.source = source;
@@ -124,6 +126,14 @@ namespace VSCurrentFile
                 options.CStandard = cStandard; options.CppStandard = cppStandard;
                 if (workingDirectory != null) options.WorkingDirectory = new DirectorySettings { Kind = "Custom", CustomPath = workingDirectory };
                 string resolvedDirectory = options.ResolveWorkingDirectory(source, null);
+                var compilerOptions = CompilerOptions.Resolve(source, includeDirectories, definitions);
+                stage = "environment";
+                ToolchainState toolchain;
+                var environmentTimer = Stopwatch.StartNew();
+                try { toolchain = Toolchain.Probe(vsRoot); }
+                finally { result.timings.environmentMs = environmentTimer.Elapsed.TotalMilliseconds; }
+                if (!toolchain.Report.success) throw new InvalidOperationException(string.Join(" ", toolchain.Report.checks.Where(c => !c.success).Select(c => c.message)));
+                stage = "prepare";
                 string key = Store.Hash(source.ToUpperInvariant());
                 string dir = Path.Combine(root, "Cache", Store.Version, key, configuration, Guid.NewGuid().ToString("N"));
                 Store.Within(Path.Combine(dir, "program.exe"), Path.Combine(root, "Cache"));
@@ -133,38 +143,53 @@ namespace VSCurrentFile
                 Store.Write(manifest, record);
                 using (var buildLock = new FileStream(Path.Combine(dir, "run.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
                 {
-                    string dev = Path.Combine(Path.GetFullPath(vsRoot), "Common7", "Tools", "VsDevCmd.bat");
-                    if (!File.Exists(dev)) throw new InvalidOperationException("VS C++ development environment not found.");
-                    // Only the trusted VS installation path enters cmd; source paths never enter a shell.
-                    var environment = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                    string command = "/d /s /c \"call " + Store.Quote(dev) + " -no_logo -arch=x64 -host_arch=x64 >nul && set\"";
-                    int code = Run(Environment.GetEnvironmentVariable("ComSpec"), command, dir, null, line => {
-                        int separator = line.IndexOf('='); if (separator > 0) lock (environment) environment[line.Substring(0, separator)] = line.Substring(separator + 1);
-                    });
-                    if (code != 0 || !environment.ContainsKey("VCToolsInstallDir")) throw new InvalidOperationException("Install MSVC x64 using the Desktop development with C++ workload.");
-                    string bin = Path.Combine(environment["VCToolsInstallDir"], "bin", "Hostx64", "x64");
-                    string compiler = Path.Combine(bin, "cl.exe");
-                    string common = "/nologo /utf-8 /W3 /D_CRT_SECURE_NO_WARNINGS /c " +
+                    string common = "/nologo /utf-8 /FC /diagnostics:column /W3 /D_CRT_SECURE_NO_WARNINGS /c " +
                         (configuration == "Debug" ? "/Od /Z7 /MDd " : "/O2 /Z7 /MD ");
-                    log("[Compile] " + source);
+                    // Quote each complete /I and /D argument with the Windows argv encoder; none enter cmd or a response file.
+                    string userOptions = string.Concat(compilerOptions.IncludeDirectories.Select(path => Store.Quote("/I" + path) + " ")) +
+                        string.Concat(compilerOptions.Definitions.Select(value => Store.Quote("/D" + value) + " "));
+                    output("[Compile] " + source);
                     string obj = Path.Combine(dir, "program.obj"), consoleObj = Path.Combine(dir, "console.obj");
-                    code = Run(compiler, common + (isC ? "/TC /std:" + cStandard + " " : "/TP /std:" + cppStandard + " /EHsc ") + Store.Quote(source) + " /Fo" + Store.Quote(obj), dir, environment, log);
-                    if (code != 0) throw new InvalidOperationException("Compilation failed; no executable was handed off.");
-                    string console = Path.Combine(Path.GetDirectoryName(typeof(Builder).Assembly.Location), "ConsoleUtf8.c");
-                    code = Run(compiler, common + "/TC " + Store.Quote(console) + " /Fo" + Store.Quote(consoleObj), dir, environment, log);
-                    if (code != 0) throw new InvalidOperationException("Console support compilation failed.");
-                    code = Run(Path.Combine(bin, "link.exe"), "/nologo /DEBUG /SUBSYSTEM:CONSOLE /OUT:" + Store.Quote(record.Executable) +
-                        " /PDB:" + Store.Quote(Path.Combine(dir, "program.pdb")) + " " + Store.Quote(obj) + " " + Store.Quote(consoleObj), dir, environment, log);
-                    if (code != 0 || !File.Exists(record.Executable)) throw new InvalidOperationException("Link failed. This mode requires a standalone main; use native project mode for multi-source programs.");
+                    stage = "compile";
+                    var compileTimer = Stopwatch.StartNew();
+                    try
+                    {
+                        int code = Toolchain.Run(toolchain.Compiler, common + userOptions + (isC ? "/TC /std:" + cStandard + " " : "/TP /std:" + cppStandard + " /EHsc ") + Store.Quote(source) + " /Fo" + Store.Quote(obj), dir, toolchain.Environment, output);
+                        if (code != 0) throw new InvalidOperationException("Compilation failed; correct the reported source errors and build again.");
+                        string console = Path.Combine(Path.GetDirectoryName(typeof(Builder).Assembly.Location), "ConsoleUtf8.c");
+                        // Extension-owned support code never inherits user macros or include directories.
+                        code = Toolchain.Run(toolchain.Compiler, common + "/TC " + Store.Quote(console) + " /Fo" + Store.Quote(consoleObj), dir, toolchain.Environment, output);
+                        if (code != 0) throw new InvalidOperationException("Console support compilation failed; repair the extension payload or C++ workload.");
+                    }
+                    finally { result.timings.compileMs = compileTimer.Elapsed.TotalMilliseconds; }
+                    stage = "link";
+                    output("[Link] " + source);
+                    var linkTimer = Stopwatch.StartNew();
+                    try
+                    {
+                        int code = Toolchain.Run(toolchain.Linker, "/nologo /DEBUG /SUBSYSTEM:CONSOLE /OUT:" + Store.Quote(record.Executable) +
+                            " /PDB:" + Store.Quote(Path.Combine(dir, "program.pdb")) + " " + Store.Quote(obj) + " " + Store.Quote(consoleObj), dir, toolchain.Environment, output);
+                        if (code != 0 || !File.Exists(record.Executable)) throw new InvalidOperationException("Link failed. This mode requires a standalone main; use native project mode for multi-source programs.");
+                    }
+                    finally { result.timings.linkMs = linkTimer.Elapsed.TotalMilliseconds; }
+                    stage = "finalize";
                     record.Phase = "ready"; Store.Write(manifest, record);
                     result.success = true; result.executable = record.Executable; result.manifest = manifest; result.workingDirectory = resolvedDirectory;
                 }
             }
             catch (Exception ex)
             {
-                result.error = ex.Message; log("[VS Current File] " + ex.Message);
-                if (record != null) { record.Phase = "failed"; Store.Write(manifest, record); }
+                result.success = false; result.executable = null; result.error = ex.Message;
+                result.diagnostics.Add(new BuildDiagnostic { severity = "error", code = "VSCF_" + stage.ToUpperInvariant(), message = ex.Message });
+                output("[VS Current File] " + ex.Message);
+                if (record != null)
+                {
+                    record.Phase = "failed";
+                    try { Store.Write(manifest, record); }
+                    catch (Exception statusError) { output("[VS Current File] Could not update the failed run manifest: " + statusError.Message); }
+                }
             }
+            finally { result.timings.totalMs = total.Elapsed.TotalMilliseconds; }
             return result;
         }
     }
