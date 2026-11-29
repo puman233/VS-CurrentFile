@@ -2,7 +2,7 @@
 
 在 Visual Studio 2026 中，用 **F5** 调试、用 **Ctrl+F5** 运行当前 C/C++ 文件。适合每个文件都有独立 `main` 的控制台练习，无需为每道题配置启动项目。
 
-当前源码版本：**1.2.0**。项目处于早期维护阶段；目前没有正式 Release，使用前请完成本机构建和安装。功能验收方法见[测试说明](docs/VALIDATION.md)。
+当前源码版本：**1.2.1**。项目处于早期维护阶段；目前没有正式 Release，使用前请完成本机构建和安装。功能验收方法见[测试说明](docs/VALIDATION.md)。
 
 ## 功能与边界
 
@@ -99,7 +99,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Build.ps1
 
 ## 错误定位与环境检查
 
-构建结果中的 MSVC 错误、警告与说明会加入扩展自己的错误列表；双击有文件位置的条目可导航，链接器等无文件诊断仍可阅读。每次构建只替换本扩展上一次的诊断，不清除项目或其他扩展的错误。输出窗格保留原始诊断，并汇总环境准备、编译、链接及总耗时。
+构建结果中的 MSVC 错误、警告与说明会加入扩展自己的错误列表；双击有文件位置的条目可导航，链接器等无文件诊断仍可阅读。每次构建只替换本扩展上一次的诊断，不清除项目或其他扩展的错误。输出窗格保留原始诊断，并汇总环境准备、编译、链接及总耗时。错误列表最多显示 500 条，结构化诊断使用 512 KiB UTF-8 预算，超长消息会缩短；超过上限时显示摘要，优先保留错误、再保留警告。完整文本仍在输出窗格中，不因大量警告阻止成功构建的交付。
 
 在“工具”菜单选择 **VS Current File 环境检查…**，可检查当前 VS 的 MSVC x64 与 Windows SDK 准备状态，并查看修复建议。检查在后台运行辅助进程，不显示窗口，不启动 IDE、安装器或用户源码程序。需要自动化接入时，构建组件提供同一检查的 JSON 输出：
 
@@ -117,6 +117,7 @@ python tests/Test-Runtime.py
 python tests/Test-Configuration.py
 python tests/Test-CompilerOptions.py
 python tests/Test-Diagnostics.py
+python tests/Test-DiagnosticVolume.py
 python tests/Test-Options.py
 python tests/Test-Universal.py
 python tests/Test-Standalone.py

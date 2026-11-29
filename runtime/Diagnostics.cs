@@ -23,10 +23,10 @@ namespace VSCurrentFile
 
     public static class DiagnosticParser
     {
-        // Greedy file matching deliberately chooses the final numeric location: paths may contain parentheses.
+        // Match the first location delimiter; later diagnostic-shaped text belongs to the message, not the path.
         private const string Kind = @"(?<kind>fatal\s+error|(?:command\s+line\s+)?error|(?:command\s+line\s+)?warning|note|message|致命错误|错误|警告|注意|备注|消息)";
         private const string Body = Kind + @"(?:\s+(?<code>[A-Za-z]+\d{3,6}))?\s*:\s*(?<message>.*)$";
-        private static readonly Regex Located = new Regex(@"^\s*(?:\d+>)?(?<file>.+)\((?<line>\d+)(?:,(?<column>\d+))?\)\s*:\s*" + Body, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        private static readonly Regex Located = new Regex(@"^\s*(?:\d+>)?(?<file>.+?)\((?<line>\d+)(?:,(?<column>\d+))?\)\s*:\s*" + Body, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
         private static readonly Regex Fileless = new Regex(@"^\s*(?:\d+>)?(?:(?<origin>.+?)\s*:\s*)?" + Body, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         public static BuildDiagnostic Parse(string line)

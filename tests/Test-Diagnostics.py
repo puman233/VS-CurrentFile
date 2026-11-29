@@ -41,6 +41,8 @@ def main():
                 cases = [
                     (path + '(12,7): error C2143: syntax error: missing ;',
                      dict(severity='error', code='C2143', message='syntax error: missing ;', file=path, line=12, column=7)),
+                    (path + '(5,3): error C2338: see example.cpp(20,9): error C9999: documentation',
+                     dict(severity='error', code='C2338', message='see example.cpp(20,9): error C9999: documentation', file=path, line=5, column=3)),
                     (path + '(3): warning C4101: unreferenced local variable',
                      dict(severity='warning', code='C4101', message='unreferenced local variable', file=path, line=3, column=0)),
                     (path + "(2,4): note: see declaration of 'value'",
@@ -127,7 +129,7 @@ foreach ($item in $items) { $parsed.Add([VSCurrentFile.DiagnosticParser]::Parse(
                 header_text = 'inline int header_probe() { return header_unknown_identifier; }\n'
                 header.write_text(header_text, encoding='utf-8')
                 marker = 'UNICODE_DIAGNOSTIC_中文_😀_한글'
-                text = '#pragma message("' + marker + '")\n#include "' + header_directory.name + '/diagnostic.hpp"\nint main() {\n    return source_unknown_identifier;\n}\n'
+                text = '#pragma message("' + marker + '")\n#include "' + header_directory.name + '/diagnostic.hpp"\nint main() {\n    return source_unknown_identifier;\n}\nstatic_assert(false, \"example.cpp(20,9): error C9999: documentation\");\n'
                 data, raw, source = build('错误 (定位😀_한글).cpp', text, False)
                 located_errors = [d for d in data['diagnostics'] if d['severity'] == 'error' and d['file']]
                 for identifier, expected_file, row, column in [('source_unknown_identifier', source, 4, 12),
@@ -135,6 +137,8 @@ foreach ($item in $items) { $parsed.Add([VSCurrentFile.DiagnosticParser]::Parse(
                     assert any(Path(d['file']) == expected_file and d['line'] == row and d['column'] == column and d['code'] == 'C2065' and identifier in d['message'] for d in located_errors), located_errors
                     raw_lines = [line for line in raw.splitlines() if 'C2065' in line and identifier in line]
                     assert raw_lines and all(str(expected_file) in line for line in raw_lines), raw_lines
+                assert any(d['code'] == 'C2338' and Path(d['file']) == source and d['line'] == 6 and 'example.cpp(20,9): error C9999:' in d['message'] for d in located_errors), located_errors
+                assert not any(d['code'] == 'C9999' for d in data['diagnostics'])
                 assert marker in raw, 'Original Unicode compiler messages must remain visible.'
                 assert data['timings']['linkMs'] == 0
                 assert any(d['code'] == 'VSCF_COMPILE' and d['file'] is None for d in data['diagnostics'])
@@ -204,7 +208,7 @@ foreach ($item in $items) { $parsed.Add([VSCurrentFile.DiagnosticParser]::Parse(
                     data = json.loads(response.stdout.decode('utf-8-sig'))
                     assert (response.returncode == 0) is expected and data['success'] is expected
                     assert data == json.loads(result_path.read_text(encoding='utf-8-sig'))
-                    assert data['version'] == '1.2.0' and data['checks']
+                    assert data['version'] == '1.2.1' and data['checks']
                     assert not (state / 'Cache').exists() and not (state / 'settings.json').exists()
                     if expected:
                         assert data['compilerVersion'] and all(c['success'] for c in data['checks'])

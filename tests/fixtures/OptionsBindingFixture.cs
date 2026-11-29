@@ -59,6 +59,7 @@ internal static class OptionsBindingFixture
             controlType = extension.GetType("CLearn.OptionsControl", true);
             DiagnosticProjection(extension.GetType("CLearn.CurrentFilePackage", true), Path.GetFullPath(args[2]));
             Run(Path.GetFullPath(args[2]));
+            InvalidDrafts(Path.Combine(Path.GetFullPath(args[2]), "invalid-drafts"));
             Console.WriteLine("PASS: " + assertions + " OptionsControl binding and diagnostic projection assertions; no VS instance or visible form.");
             return 0;
         }
@@ -92,6 +93,29 @@ internal static class OptionsBindingFixture
         } });
         Assert((string)Property(fileless, "Document") == "" && (int)Property(fileless, "Line") == -1 && (int)Property(fileless, "Column") == -1, "Fileless errors project without a synthetic source location");
         Assert((string)Property(fileless, "Text") == "LNK1561: entry point must be defined", "Fileless error code and message remain visible");
+    }
+    private static void InvalidDrafts(string root)
+    {
+        var seed = new SettingsSession(root, null);
+        seed.Draft.Defaults.IncludeDirectories = "baseline include";
+        seed.Draft.Defaults.PreprocessorDefinitions = "BASELINE=1";
+        seed.Apply();
+        byte[] original = File.ReadAllBytes(Path.Combine(root, "settings.json"));
+        using (var control = Create(delegate { return new SettingsSession(root, Path.Combine(root, "workspace")); })) {
+            Call(control, "BeginSession");
+            foreach (string field in new[] { "IncludeDirectories", "PreprocessorDefinitions" }) {
+                string invalid = "FIRST\rSECOND";
+                Editor(control, field).Text = invalid;
+                Assert(Editor(control, field).Text == invalid, "Invalid compiler draft remains editable without a TextChanged exception");
+                Scope(control, 1);
+                Assert(Inherit(control, field).Checked && Editor(control, field).Text == invalid, "Switching scope displays an invalid inherited draft without throwing");
+                Assert(!Apply(control) && ((ComboBox)Field(control, "scope")).SelectedIndex == 0, "Apply rejects the invalid draft and selects its global scope");
+                Assert(((Label)Field(Row(control, field), "Error")).Text.Length > 0, "Apply associates malformed line input with its own field");
+                Assert(File.ReadAllBytes(Path.Combine(root, "settings.json")).SequenceEqual(original) && Editor(control, field).Text == invalid, "Invalid draft neither saves nor loses the input");
+                Call(control, "EndSession"); Call(control, "BeginSession");
+                Assert(Editor(control, field).Text == (field == "IncludeDirectories" ? "baseline include" : "BASELINE=1"), "Closing and reopening cancels malformed drafts");
+            }
+        }
     }
     private static void Run(string root)
     {

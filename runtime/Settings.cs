@@ -163,6 +163,60 @@ namespace VSCurrentFile
             }
             settings.WorkspaceOverrides = normalized;
         }
+        private static Dictionary<string, object> ObjectValue(object value, string field)
+        {
+            var result = value as Dictionary<string, object>;
+            if (result == null) throw new ArgumentException("Invalid settings JSON object: " + field);
+            return result;
+        }
+        private static bool Named(string actual, string expected) => string.Equals(actual, expected, StringComparison.OrdinalIgnoreCase);
+        private static void ValidateValueTypes(Dictionary<string, object> values)
+        {
+            // JavaScriptSerializer otherwise converts numbers/bools to strings and strings to bools.
+            foreach (var pair in values)
+            {
+                var field = SettingsValues.Fields.FirstOrDefault(candidate => Named(pair.Key, candidate.Name));
+                if (field == null || pair.Value == null) continue; // Unknown fields are compatible; null inherits.
+                if (field.PropertyType == typeof(string))
+                {
+                    if (!(pair.Value is string)) throw new ArgumentException("Invalid settings JSON string: " + field.Name);
+                }
+                else if (field.PropertyType == typeof(bool?))
+                {
+                    if (!(pair.Value is bool)) throw new ArgumentException("Invalid settings JSON boolean: " + field.Name);
+                }
+                else if (field.PropertyType == typeof(DirectorySettings))
+                {
+                    foreach (var directory in ObjectValue(pair.Value, field.Name))
+                        if ((Named(directory.Key, "Kind") || Named(directory.Key, "CustomPath")) && directory.Value != null && !(directory.Value is string))
+                            throw new ArgumentException("Invalid settings JSON string: " + field.Name + "." + directory.Key);
+                }
+            }
+        }
+        private static void ValidateDocumentTypes(Dictionary<string, object> raw, bool legacy)
+        {
+            foreach (var pair in raw)
+            {
+                if (legacy)
+                {
+                    if (Named(pair.Key, "Configuration") && pair.Value != null && !(pair.Value is string))
+                        throw new ArgumentException("Invalid legacy settings configuration type.");
+                    if ((Named(pair.Key, "DeleteExeOnExit") || Named(pair.Key, "DefaultCurrentFile")) && !(pair.Value is bool))
+                        throw new ArgumentException("Invalid legacy settings boolean type.");
+                    if (Named(pair.Key, "Workspaces") && pair.Value != null)
+                        foreach (var workspace in ObjectValue(pair.Value, pair.Key))
+                            if (!(workspace.Value is bool)) throw new ArgumentException("Invalid legacy workspace mode type.");
+                }
+                else if (Named(pair.Key, "Defaults") && pair.Value != null)
+                    ValidateValueTypes(ObjectValue(pair.Value, pair.Key));
+                else if (Named(pair.Key, "WorkspaceOverrides") && pair.Value != null)
+                    foreach (var workspace in ObjectValue(pair.Value, pair.Key))
+                        ValidateValueTypes(ObjectValue(workspace.Value, pair.Key));
+            }
+        }
+        private static bool FutureVersion(object version) =>
+            (version is int && (int)version > 3) || (version is long && (long)version > 3) ||
+            (version is decimal && (decimal)version > 3) || (version is double && (double)version > 3);
         private static UserSettings Read(string root)
         {
             string file = Path.Combine(root, "settings.json"); Store.Within(file, root);
@@ -176,13 +230,17 @@ namespace VSCurrentFile
                 var serializer = new JavaScriptSerializer();
                 var raw = serializer.DeserializeObject(text) as Dictionary<string, object>;
                 if (raw == null) throw new ArgumentException("Settings must be an object.");
-                object version;
-                if (raw.TryGetValue("SchemaVersion", out version))
+                var versions = raw.Where(pair => Named(pair.Key, "SchemaVersion")).Select(pair => pair.Value).ToList();
+                if (versions.Count != 0)
                 {
+                    // A newer numeric version may exceed Int32; never recover over that document.
+                    if (versions.Any(FutureVersion)) throw new NotSupportedException("配置来自更新版本，当前版本不会覆盖它。请升级扩展。");
+                    if (versions.Count != 1) throw new ArgumentException("Ambiguous settings schema version.");
+                    object version = versions[0];
                     if (!(version is int)) throw new ArgumentException("Invalid settings schema version.");
                     int schema = (int)version;
-                    if (schema > 3) throw new NotSupportedException("配置来自更新版本，当前版本不会覆盖它。请升级扩展。");
                     if (schema != 2 && schema != 3) throw new ArgumentException("Unknown settings schema.");
+                    ValidateDocumentTypes(raw, false);
                     result = serializer.Deserialize<UserSettings>(text);
                     if (schema == 2)
                     {
@@ -197,7 +255,8 @@ namespace VSCurrentFile
                 }
                 else
                 {
-                    if (raw.ContainsKey("Defaults") || raw.ContainsKey("WorkspaceOverrides")) throw new ArgumentException("Missing schema version.");
+                    if (raw.Keys.Any(key => Named(key, "Defaults") || Named(key, "WorkspaceOverrides"))) throw new ArgumentException("Missing schema version.");
+                    ValidateDocumentTypes(raw, true);
                     var old = serializer.Deserialize<LegacySettings>(text);
                     result = new UserSettings(); legacy = true;
                     result.Defaults.Configuration = old.Configuration;
