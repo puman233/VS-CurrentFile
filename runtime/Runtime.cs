@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
@@ -12,7 +13,7 @@ namespace VSCurrentFile
 {
     public static class Store
     {
-        public const string Version = "1.2.0";
+        public const string Version = "1.2.1";
         public static string DefaultRoot
         {
             get
@@ -31,8 +32,18 @@ namespace VSCurrentFile
         {
             Directory.CreateDirectory(Path.GetDirectoryName(file));
             string temp = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            File.WriteAllText(temp, new JavaScriptSerializer().Serialize(value), Utf8);
-            if (File.Exists(file)) File.Replace(temp, file, null); else File.Move(temp, file);
+            try
+            {
+                File.WriteAllText(temp, new JavaScriptSerializer().Serialize(value), Utf8);
+                if (File.Exists(file)) File.Replace(temp, file, null); else File.Move(temp, file);
+            }
+            finally
+            {
+                // A failed replacement must retain the original without accumulating abandoned snapshots.
+                try { File.Delete(temp); }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+            }
         }
         public static string Hash(string value)
         {
@@ -84,6 +95,8 @@ namespace VSCurrentFile
         public string error { get; set; }
         public List<BuildDiagnostic> diagnostics { get; set; } = new List<BuildDiagnostic>();
         public BuildTimings timings { get; set; } = new BuildTimings();
+        public int diagnosticsOmitted { get; set; }
+        public string diagnosticSummary { get; set; }
     }
     public sealed class RunRecord
     {
@@ -103,6 +116,7 @@ namespace VSCurrentFile
             IEnumerable<string> includeDirectories = null, IEnumerable<string> definitions = null)
         {
             var result = new BuildResult { success = false, source = source, configuration = configuration };
+            var diagnosticBuffer = new DiagnosticBuffer(result);
             var total = Stopwatch.StartNew();
             string manifest = null; RunRecord record = null;
             string stage = "prepare";
@@ -111,7 +125,7 @@ namespace VSCurrentFile
                 lock (outputGate)
                 {
                     var diagnostic = DiagnosticParser.Parse(line);
-                    if (diagnostic != null) result.diagnostics.Add(diagnostic);
+                    diagnosticBuffer.Add(diagnostic);
                     // Both redirected streams retain every original line, serialized for the caller's output sink.
                     try { log?.Invoke(line); } catch { /* Output sinks must not change build/launch decisions. */ }
                 }
@@ -180,7 +194,7 @@ namespace VSCurrentFile
             catch (Exception ex)
             {
                 result.success = false; result.executable = null; result.error = ex.Message;
-                result.diagnostics.Add(new BuildDiagnostic { severity = "error", code = "VSCF_" + stage.ToUpperInvariant(), message = ex.Message });
+                diagnosticBuffer.Add(new BuildDiagnostic { severity = "error", code = "VSCF_" + stage.ToUpperInvariant(), message = ex.Message });
                 output("[VS Current File] " + ex.Message);
                 if (record != null)
                 {
@@ -189,7 +203,7 @@ namespace VSCurrentFile
                     catch (Exception statusError) { output("[VS Current File] Could not update the failed run manifest: " + statusError.Message); }
                 }
             }
-            finally { result.timings.totalMs = total.Elapsed.TotalMilliseconds; }
+            finally { result.timings.totalMs = total.Elapsed.TotalMilliseconds; diagnosticBuffer.Complete(); }
             return result;
         }
     }
@@ -214,6 +228,8 @@ namespace VSCurrentFile
         public static void Watch(string root, string manifest, int pid, long creationFileTime, bool deleteExe)
         {
             Validate(root, manifest);
+            // The fast-exit path below cannot verify a missing creation identity after GetProcessById fails.
+            if (pid <= 0 || creationFileTime <= 0) return;
             Process target = null;
             try
             {
@@ -222,6 +238,7 @@ namespace VSCurrentFile
                 if (creationFileTime <= 0 || target.StartTime.ToUniversalTime().ToFileTimeUtc() != creationFileTime) { target.Dispose(); return; }
             }
             catch (ArgumentException) { /* A very short program may have already exited. */ }
+            catch (Win32Exception) { target?.Dispose(); return; /* Inaccessible identity: retain this run. */ }
             using (target)
             {
                 using (var gate = new FileStream(Path.Combine(Path.GetDirectoryName(manifest), "run.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
@@ -272,6 +289,8 @@ namespace VSCurrentFile
                     var record = Validate(root, manifest);
                     if (record.Phase == "running")
                     {
+                        if (record.ProcessId <= 0 || record.CreationFileTime <= 0)
+                            throw new InvalidOperationException("Run process identity is unknown; artifacts were retained.");
                         bool gone;
                         try { using (var p = Process.GetProcessById(record.ProcessId)) gone = record.CreationFileTime > 0 && p.StartTime.ToUniversalTime().ToFileTimeUtc() != record.CreationFileTime; }
                         catch (ArgumentException) { gone = true; }
@@ -292,7 +311,7 @@ namespace VSCurrentFile
                     }
                     if (changed) count++;
                 }
-                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is InvalidOperationException || ex is ArgumentException)
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is InvalidOperationException || ex is ArgumentException || ex is Win32Exception)
                 { Store.Audit(root, new { phase = "cleanup-skipped", run = Path.GetFileName(run), reason = ex.GetType().Name, utc = DateTime.UtcNow }); }
             }
             return count;

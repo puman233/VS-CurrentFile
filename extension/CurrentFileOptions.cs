@@ -197,8 +197,11 @@ namespace CLearn
             rows["DeleteExeOnExit"].Effective.Text = "有效值：" + (value.DeleteExeOnExit.Value ? "开启" : "关闭");
         }
         private static string EffectiveLines(string value, string kind) {
-            string[] lines = CompilerOptions.ParseLines(value);
-            return lines.Length == 0 ? "有效值：无额外" + kind : "有效值：" + lines.Length + " 项；" + string.Join("；", lines);
+            try {
+                string[] lines = CompilerOptions.ParseLines(value);
+                return lines.Length == 0 ? "有效值：无额外" + kind : "有效值：" + lines.Length + " 项；" + string.Join("；", lines);
+            }
+            catch (ArgumentException ex) { return "当前草稿格式无效：" + ex.Message; }
         }
         private void ClearErrors() { foreach (var row in rows.Values) { row.Error.Text = ""; row.Error.Visible = false; } }
         public bool TryApply() {

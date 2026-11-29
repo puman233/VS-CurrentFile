@@ -18,7 +18,7 @@
     <IntermediateOutputPath Condition="'$(Configuration)'=='Debug'">..\out\debug\runtime-obj\</IntermediateOutputPath>
   </PropertyGroup>
   <ItemGroup><Reference Include="System" /><Reference Include="System.Core" /><Reference Include="System.Web.Extensions" /></ItemGroup>
-  <ItemGroup><Compile Include="Runtime.cs" /><Compile Include="Settings.cs" /><Compile Include="Program.cs" /><Compile Include="CompilerOptions.cs" /><Compile Include="Diagnostics.cs" /><Compile Include="Toolchain.cs" /></ItemGroup>
+  <ItemGroup><Compile Include="Runtime.cs" /><Compile Include="Settings.cs" /><Compile Include="Program.cs" /><Compile Include="CompilerOptions.cs" /><Compile Include="Diagnostics.cs" /><Compile Include="DiagnosticBuffer.cs" /><Compile Include="Toolchain.cs" /></ItemGroup>
   <ItemGroup><Content Include="ConsoleUtf8.c"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></Content></ItemGroup>
   <Import Project="$(MSBuildToolsPath)\Microsoft.CSharp.targets" />
 </Project>

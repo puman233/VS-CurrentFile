@@ -24,6 +24,62 @@ kernel.CreateFileW.restype = wintypes.HANDLE
 kernel.CloseHandle.argtypes = [wintypes.HANDLE]
 
 
+def runtime_safety_checks(helper, fixture):
+    """Exercise malformed process identities and failed record writes using non-executable cache fixtures."""
+    state = fixture / 'runtime-safety-state'
+
+    def entry(name, phase='ready', pid=0, created=0):
+        run = state / 'Cache/test/source/Debug' / name
+        run.mkdir(parents=True)
+        executable = run / 'program.exe'
+        executable.write_bytes(b'ISOLATED NONEXECUTABLE MARKER')
+        manifest = run / 'run.json'
+        manifest.write_text(json.dumps({'Id': name, 'Executable': str(executable), 'Phase': phase,
+                                       'ProcessId': pid, 'CreationFileTime': created, 'DeleteExe': True}), encoding='utf-8')
+        return executable, manifest
+
+    def invoke(*arguments):
+        result = subprocess.run([str(helper), *map(str, arguments), '--state', str(state)], capture_output=True,
+                                timeout=10, creationflags=CREATE_NO_WINDOW)
+        assert result.returncode == 0, result.stderr.decode('utf-8', errors='replace')
+        return result
+
+    executable, manifest = entry('identity-unknown')
+    original = manifest.read_bytes()
+    for pid, created in [(2147483647, 0), (0, 1)]:
+        invoke('watch', '--manifest', manifest, '--pid', pid, '--created', created, '--delete', 'True')
+        assert executable.exists() and manifest.read_bytes() == original, 'Unknown process identity must retain ready artifacts and metadata.'
+
+    unknown, unknown_manifest = entry('00inaccessible', 'running', 0, 1)
+    completed, _ = entry('zzcompleted', 'exited')
+    result = invoke('clear')
+    assert result.stdout.strip() == b'1' and unknown.exists() and not completed.exists()
+    assert json.loads(unknown_manifest.read_text('utf-8-sig'))['Phase'] == 'running'
+
+    script = fixture / 'record-write.ps1'
+    script.write_text(r"""param($Assembly, $Root)
+$ErrorActionPreference='Stop'
+[Console]::OutputEncoding=New-Object Text.UTF8Encoding($false)
+[void][Reflection.Assembly]::LoadFrom($Assembly)
+[IO.Directory]::CreateDirectory($Root) | Out-Null
+$file=Join-Path $Root 'record.json'; [IO.File]::WriteAllText($file,'{"original":true}')
+$lock=[IO.File]::Open($file,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+$blocked=$false
+try { try { [VSCurrentFile.Store]::Write($file,@{replacement=$true}) } catch {$blocked=$true} }
+finally {$lock.Dispose()}
+if (!$blocked -or [IO.File]::ReadAllText($file) -ne '{"original":true}') { throw 'Failed atomic write changed the original.' }
+if (@(Get-ChildItem -LiteralPath $Root -Filter '*.tmp').Count -ne 0) { throw 'Failed atomic write left a temporary snapshot.' }
+[VSCurrentFile.Store]::Write($file,@{replacement=$true})
+if (!(ConvertFrom-Json ([IO.File]::ReadAllText($file))).replacement) { throw 'Retry did not write a record.' }
+""", encoding='utf-8-sig')
+    ps = Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+    result = subprocess.run([str(ps), '-NoProfile', '-NonInteractive', '-File', str(script), str(helper), str(fixture / 'write-safety-state')],
+                            capture_output=True, timeout=20, creationflags=CREATE_NO_WINDOW)
+    assert result.returncode == 0, result.stderr.decode('utf-8', errors='replace')
+    return ['unknown watch identities retain ready artifacts', 'unverifiable running metadata does not stop unrelated cache cleanup',
+            'failed atomic record replacement preserves original, removes its temporary snapshot and allows retry']
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     vswhere = Path(os.environ['ProgramFiles(x86)']) / 'Microsoft Visual Studio/Installer/vswhere.exe'
@@ -50,6 +106,7 @@ def main():
         record('menu commands use the managed resource table format consumed by Visual Studio')
         with tempfile.TemporaryDirectory(prefix='isolated-', dir=OUT) as temp:
             temp = Path(temp).resolve()
+            for name in runtime_safety_checks(HELPER, temp): record(name)
             state = temp / '用户缓存 & state'
             source_dir = temp / '新项目 & 空格'
             source_dir.mkdir()
