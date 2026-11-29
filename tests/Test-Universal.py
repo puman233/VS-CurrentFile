@@ -41,8 +41,8 @@ def main():
             names = set(archive.namelist())
             assert {'VSCurrentFile.Build.exe', 'ConsoleUtf8.c', 'CLearn.CurrentFile.dll', 'manifest.json'} <= names
             identity = ET.fromstring(archive.read('extension.vsixmanifest')).find('{*}Metadata/{*}Identity')
-            assert identity.attrib['Version'] == '1.1.0' and identity.attrib['Id'] == 'CLearn.CurrentFile.a36efc52-bacd-4bd5-adc2-68a95dd5e0aa'
-        record('1.1.0 VSIX contains self-contained build payload and keeps upgrade identity')
+            assert identity.attrib['Version'] == ET.parse(ROOT / 'extension/source.extension.vsixmanifest').find('{*}Metadata/{*}Identity').get('Version') and identity.attrib['Id'] == 'CLearn.CurrentFile.a36efc52-bacd-4bd5-adc2-68a95dd5e0aa'
+        record('current VSIX contains self-contained build payload and keeps upgrade identity')
         ps = Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
         subprocess.run([str(ps), '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', str(ROOT / 'tests/Test-Menu.ps1'),
                         '-AssemblyPath', str(ROOT / 'out/extension/CLearn.CurrentFile.dll')], check=True, timeout=20,
@@ -137,7 +137,7 @@ def main():
             command(['sweep'])
             assert Path(next_run['executable']).exists()
             victim = source_dir / 'keep.exe'; victim.write_bytes(b'USER FILE')
-            forged = state / 'Cache/1.1.0/fake/Debug/run/run.json'
+            forged = state / ('Cache/' + identity.attrib['Version'] + '/fake/Debug/run/run.json')
             forged.parent.mkdir(parents=True)
             forged.write_text(json.dumps({'Id': 'run', 'Executable': str(victim), 'Phase': 'exited', 'DeleteExe': True}), encoding='utf-8')
             command(['sweep']); assert victim.read_bytes() == b'USER FILE'

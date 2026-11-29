@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 安全漏洞报告
+    url: https://github.com/puman233/VS-CurrentFile/security/advisories/new
+    about: 请使用私密报告；若入口尚未开启，请只请求开启渠道，不公开漏洞细节。
