@@ -37,3 +37,5 @@ SettingsStore 使用基于配置文件位置的跨进程互斥与原子写入。
 扩展在主线程把诊断转换为自己的 `ErrorTask`，清理仅针对本扩展上次任务。失败结果也可显示诊断，成功启动仍核对源码、配置、工作目录和缓存路径。带文件和有效行号的条目通过 VS 原生编辑器导航；行列转换有无窗口断言。环境检查菜单异步调用同一 doctor 接口。
 
 设置页使用内部 `Func<SettingsSession>` 工厂：正常运行绑定用户状态和打开时工作区，后台测试注入隔离的真实配置会话。测试直接检查实际 WinForms 控件与 ErrorTask 投影，不显示窗口、不实例化 IDE。宿主菜单、双击导航和视觉/DPI 验收仍需独立 Windows 会话或虚拟机。
+
+MSVC 重定向文本会使用当前 ANSI 代码页（见[微软的 Unicode 输出说明](https://learn.microsoft.com/en-us/cpp/build/reference/unicode-support-in-the-compiler-and-linker)）。cl/link 使用本次进程私有、可继承的匿名管道，通过 `VS_UNICODE_OUTPUT` 接收写句柄；父进程启动子进程后关闭本地写副本，以 UTF-16LE 并发排空管道和普通标准流，再串行派发完整诊断。其他工具不继承外部 Unicode/SARIF 通道；不修改系统或用户控制台代码页，不创建可见控制台。非当前代码页的源码、头文件及链接输出均保留严格路径断言。

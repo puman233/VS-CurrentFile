@@ -14,9 +14,9 @@ PS = Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershel
 CREATE_NO_WINDOW = 0x08000000
 
 
-def command(arguments, timeout=90):
+def command(arguments, timeout=90, environment=None):
     return subprocess.run(list(map(str, arguments)), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          timeout=timeout, creationflags=CREATE_NO_WINDOW)
+                          timeout=timeout, creationflags=CREATE_NO_WINDOW, env=environment)
 
 
 def main():
@@ -97,17 +97,17 @@ foreach ($item in $items) { $parsed.Add([VSCurrentFile.DiagnosticParser]::Parse(
                 assert vs, 'Visual Studio 2026 is required for these integration checks.'
 
             if args.case in ('build', 'all'):
-                source_dir = fixture / '源码 (含 空格)'
+                source_dir = fixture / '源码 (含 空格 😀_한글)'
                 source_dir.mkdir()
-                state = fixture / 'build-state'
+                state = fixture / 'build-state (缓存 😀_한글)'
 
-                def build(name, text, expected):
+                def build(name, text, expected, environment=None):
                     source = source_dir / name
                     source.write_text(text, encoding='utf-8')
                     result_path = state / 'Requests' / (name + '.json')
                     started = time.monotonic()
                     response = command([HELPER, 'build', '--source', source, '--configuration', 'Debug', '--vs', vs,
-                                        '--result', result_path, '--state', state])
+                                        '--result', result_path, '--state', state], environment=environment)
                     elapsed_ms = (time.monotonic() - started) * 1000
                     data = json.loads(result_path.read_text(encoding='utf-8-sig'))
                     assert data['success'] is expected and (response.returncode == 0) is expected, response.stdout.decode('utf-8', errors='replace')
@@ -119,18 +119,36 @@ foreach ($item in $items) { $parsed.Add([VSCurrentFile.DiagnosticParser]::Parse(
                     assert times['environmentMs'] > 0 and times['compileMs'] > 0
                     assert 0 < times['totalMs'] <= elapsed_ms + 500
                     assert times['totalMs'] >= sum(times[key] for key in ('environmentMs', 'compileMs', 'linkMs'))
-                    return data, response.stdout.decode('utf-8', errors='replace'), source
+                    return data, response.stdout.decode('utf-8'), source
 
-                data, raw, source = build('错误 (定位).cpp', 'int main() {\n    return unknown_identifier;\n}\n', False)
+                header_directory = source_dir / '头文件 (😀_한글)'
+                header_directory.mkdir()
+                header = header_directory / 'diagnostic.hpp'
+                header_text = 'inline int header_probe() { return header_unknown_identifier; }\n'
+                header.write_text(header_text, encoding='utf-8')
+                marker = 'UNICODE_DIAGNOSTIC_中文_😀_한글'
+                text = '#pragma message("' + marker + '")\n#include "' + header_directory.name + '/diagnostic.hpp"\nint main() {\n    return source_unknown_identifier;\n}\n'
+                data, raw, source = build('错误 (定位😀_한글).cpp', text, False)
                 located_errors = [d for d in data['diagnostics'] if d['severity'] == 'error' and d['file']]
-                assert any(Path(d['file']) == source and d['line'] == 2 and d['column'] > 0 and d['code'].startswith('C') for d in located_errors), located_errors
+                for identifier, expected_file, row, column in [('source_unknown_identifier', source, 4, 12),
+                                                              ('header_unknown_identifier', header, 1, header_text.index('header_unknown_identifier') + 1)]:
+                    assert any(Path(d['file']) == expected_file and d['line'] == row and d['column'] == column and d['code'] == 'C2065' and identifier in d['message'] for d in located_errors), located_errors
+                    raw_lines = [line for line in raw.splitlines() if 'C2065' in line and identifier in line]
+                    assert raw_lines and all(str(expected_file) in line for line in raw_lines), raw_lines
+                assert marker in raw, 'Original Unicode compiler messages must remain visible.'
                 assert data['timings']['linkMs'] == 0
-                assert 'C2065' in raw and 'unknown_identifier' in raw, 'Original compiler output must remain visible.'
                 assert any(d['code'] == 'VSCF_COMPILE' and d['file'] is None for d in data['diagnostics'])
-                record('real MSVC compile error retains source/line/column and raw output; failure has no executable')
+                record('real MSVC preserves source/header paths outside ANSI codepages, exact locations and original Unicode messages')
 
-                data, raw, source = build('warning.c', '#pragma message("DIAGNOSTIC_RAW_MARKER")\nint main(void) {\n    int unused;\n    return 0;\n}\n', True)
-                assert any(d['severity'] == 'warning' and d['code'] == 'C4101' and Path(d['file']) == source and d['line'] == 3 and d['column'] > 0 for d in data['diagnostics']), data['diagnostics']
+                poisoned = dict(os.environ)
+                for variable in ('CL', '_CL_'):
+                    poisoned[variable] = '/DHOST_POISON=1 /FI' + str(fixture / 'missing (😀).h')
+                for variable in ('LINK', '_LINK_'):
+                    poisoned[variable] = '/DEF:' + str(fixture / 'missing (😀).def')
+                poisoned['VS_UNICODE_OUTPUT'] = '2147483647'
+                poisoned['SARIF_OUTPUT_PIPE'] = '2147483647'
+                data, raw, source = build('warning.c', '#ifdef HOST_POISON\n#error Host compiler options leaked\n#endif\n#pragma message("DIAGNOSTIC_RAW_MARKER")\nint main(void) {\n    int unused;\n    return 0;\n}\n', True, poisoned)
+                assert any(d['severity'] == 'warning' and d['code'] == 'C4101' and Path(d['file']) == source and d['line'] == 6 and d['column'] > 0 for d in data['diagnostics']), data['diagnostics']
                 assert 'DIAGNOSTIC_RAW_MARKER' in raw
                 assert data['timings']['linkMs'] > 0
                 assert Path(data['executable']).is_file()
@@ -142,7 +160,11 @@ foreach ($item in $items) { $parsed.Add([VSCurrentFile.DiagnosticParser]::Parse(
                 assert 'LNK1561' in codes or {'LNK2019', 'LNK1120'} <= codes, data['diagnostics']
                 assert all(d['file'] is None and d['line'] == 0 and d['column'] == 0 for d in link_errors)
                 assert all(code in raw for code in codes) and data['timings']['linkMs'] > 0
-                assert all('program.exe' in d['message'] for d in link_errors if d['code'] == 'LNK1120')
+                manifests = list((state / 'Cache').rglob('run.json'))
+                runs = [json.loads(path.read_text(encoding='utf-8-sig')) for path in manifests]
+                expected_exe = next(run['Executable'] for run in runs if run['Source'] == str(source_dir / 'missing-entry.c'))
+                assert all(expected_exe in d['message'] for d in link_errors if d['code'] == 'LNK1120')
+                assert all(expected_exe in line for line in raw.splitlines() if 'LNK1120' in line)
                 assert '\ufffd' not in raw and all('\ufffd' not in d['message'] for d in link_errors)
                 assert any(d['code'] == 'VSCF_LINK' for d in data['diagnostics'])
                 record('real LINK missing-entry diagnostic is fileless; link failure and timings are retained')
@@ -168,6 +190,9 @@ foreach ($item in $items) { $parsed.Add([VSCurrentFile.DiagnosticParser]::Parse(
                 record('missing build toolchain returns a structured error before allocating source cache')
 
             if args.case in ('doctor', 'all'):
+                doctor_environment = dict(os.environ)
+                doctor_environment['VS_UNICODE_OUTPUT'] = '2147483647'
+                doctor_environment['SARIF_OUTPUT_PIPE'] = '2147483647'
                 fake_vs = fixture / 'fake-vs'
                 (fake_vs / 'Common7/Tools').mkdir(parents=True)
                 marker = fixture / 'untrusted-script-ran.txt'
@@ -175,7 +200,7 @@ foreach ($item in $items) { $parsed.Add([VSCurrentFile.DiagnosticParser]::Parse(
                 for name, selected, expected in [('normal', vs, True), ('missing', fixture / 'missing-vs', False), ('untrusted', fake_vs, False)]:
                     state = fixture / ('doctor-state-' + name)
                     result_path = state / 'Requests/health.json'
-                    response = command([HELPER, 'doctor', '--vs', selected, '--result', result_path, '--state', state])
+                    response = command([HELPER, 'doctor', '--vs', selected, '--result', result_path, '--state', state], environment=doctor_environment)
                     data = json.loads(response.stdout.decode('utf-8-sig'))
                     assert (response.returncode == 0) is expected and data['success'] is expected
                     assert data == json.loads(result_path.read_text(encoding='utf-8-sig'))

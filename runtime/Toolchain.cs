@@ -2,8 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
+using System.IO.Pipes;
 using System.Linq;
 using System.Text;
+using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 
 namespace VSCurrentFile
@@ -42,19 +44,42 @@ namespace VSCurrentFile
         private const string Repair = "Open Visual Studio Installer, modify Visual Studio 2026, and install Desktop development with C++, including MSVC x64/x86 tools and a Windows SDK.";
 
         internal static int Run(string executable, string arguments, string cwd, IDictionary<string, string> environment, Action<string> log,
-            Encoding encoding = null)
+            Encoding encoding = null, bool unicodeOutput = false)
         {
             var start = new ProcessStartInfo(executable, arguments) { WorkingDirectory = cwd, UseShellExecute = false,
                 CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true,
                 StandardOutputEncoding = encoding ?? Encoding.Default, StandardErrorEncoding = encoding ?? Encoding.Default };
             if (environment != null) foreach (var pair in environment) start.EnvironmentVariables[pair.Key] = pair.Value;
+            // A VS host may have supplied handles that are invalid in this helper. Never reuse its output channels.
+            start.EnvironmentVariables.Remove("VS_UNICODE_OUTPUT");
+            start.EnvironmentVariables.Remove("SARIF_OUTPUT_PIPE");
+            using (var unicodePipe = unicodeOutput ? new AnonymousPipeServerStream(PipeDirection.In, HandleInheritability.Inheritable) : null)
             using (var process = new Process { StartInfo = start })
             {
+                // MSVC uses the same inherited UTF-16 pipe contract as the VS C++ build tasks. Redirected ANSI
+                // stdout alone irreversibly replaces filenames outside the system code page with question marks.
+                if (unicodePipe != null) start.EnvironmentVariables["VS_UNICODE_OUTPUT"] = unicodePipe.GetClientHandleAsString();
                 object gate = new object();
-                DataReceivedEventHandler receive = (s, e) => { if (e.Data != null) lock (gate) log?.Invoke(e.Data); };
-                process.OutputDataReceived += receive; process.ErrorDataReceived += receive;
-                process.Start(); process.BeginOutputReadLine(); process.BeginErrorReadLine();
-                process.WaitForExit(); // The parameterless overload also drains both asynchronous readers.
+                Action<string> receive = line => { if (line != null) lock (gate) log?.Invoke(line); };
+                process.OutputDataReceived += (s, e) => receive(e.Data);
+                process.ErrorDataReceived += (s, e) => receive(e.Data);
+                process.Start();
+                Task unicodePump = null;
+                if (unicodePipe != null)
+                {
+                    // Only the child owns the writer after Start. Closing our copy permits EOF, including tool failures.
+                    unicodePipe.DisposeLocalCopyOfClientHandle();
+                    unicodePump = Task.Run(() => {
+                        using (var reader = new StreamReader(unicodePipe, Encoding.Unicode, false, 4096, true))
+                        {
+                            string line;
+                            while ((line = reader.ReadLine()) != null) receive(line);
+                        }
+                    });
+                }
+                process.BeginOutputReadLine(); process.BeginErrorReadLine();
+                process.WaitForExit(); // Also drains both asynchronous stdout/stderr readers.
+                unicodePump?.GetAwaiter().GetResult();
                 return process.ExitCode;
             }
         }

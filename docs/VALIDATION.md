@@ -27,7 +27,7 @@ git diff --check
 | Runtime | 配置迁移与继承、损坏恢复、交错/跨进程保存、草稿与快照隔离、失败重试和缓存清理 |
 | Configuration | 真实 MSVC 语言标准、工作目录及 Windows 参数传输 |
 | CompilerOptions | 目录规范化、宏验证与真实 MSVC 包含目录/宏传输（继承迁移由 Runtime 覆盖） |
-| Diagnostics | 真实编译/链接诊断、位置解析、环境自检及阶段耗时 |
+| Diagnostics | 真实编译/链接诊断、跨代码页源码及头文件位置、原始 Unicode 输出、环境自检及阶段耗时 |
 | Options | 不显示窗口的真实 WinForms 设置绑定、应用与取消；不替代 VS 宿主或视觉验收 |
 | Universal | 单文件 C/C++、头文件重建、失败拒绝旧程序、进程身份、运行保护和退出清理 |
 | Standalone | 旧适配器的隔离 CMake/Ninja 回归，不参与通用版运行 |
