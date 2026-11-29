@@ -7,6 +7,7 @@ import json
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 import zipfile
@@ -21,7 +22,51 @@ kernel.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.F
 kernel.GetProcessTimes.restype = wintypes.BOOL
 kernel.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
 kernel.CreateFileW.restype = wintypes.HANDLE
+kernel.ReadFile.argtypes = [wintypes.HANDLE, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), ctypes.c_void_p]
+kernel.ReadFile.restype = wintypes.BOOL
 kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+
+
+def manifest_snapshot(path):
+    # Atomic replacement needs DELETE sharing; Python's ordinary open() can block the writer.
+    handle = kernel.CreateFileW(str(path), 0x80000000, 1 | 2 | 4, None, 3, 0x80, None)
+    if handle == wintypes.HANDLE(-1).value:
+        raise ctypes.WinError(ctypes.get_last_error())
+    try:
+        parts = []
+        buffer = ctypes.create_string_buffer(4096)
+        size = wintypes.DWORD()
+        while True:
+            if not kernel.ReadFile(handle, buffer, len(buffer), ctypes.byref(size), None):
+                raise ctypes.WinError(ctypes.get_last_error())
+            if size.value == 0:
+                return json.loads(b''.join(parts).decode('utf-8-sig'))
+            parts.append(buffer.raw[:size.value])
+    finally:
+        kernel.CloseHandle(handle)
+
+
+def wait_running_manifest(path, watcher, timeout=2.0):
+    deadline = time.monotonic() + timeout
+    phase = None
+    transient = {}
+    while True:
+        if watcher.poll() is not None:
+            _, error = watcher.communicate(timeout=1)
+            raise AssertionError('Watcher exited before running was observed: ' + (error or b'').decode('utf-8', errors='replace'))
+        try:
+            snapshot = manifest_snapshot(path)
+            phase = snapshot['Phase']
+            if phase == 'running':
+                return snapshot
+        except OSError as error:
+            # Only these two replacement states were reproduced. JSON errors and other I/O failures stay fatal.
+            if error.winerror not in (2, 32):
+                raise
+            transient[error.winerror] = transient.get(error.winerror, 0) + 1
+        remaining = deadline - time.monotonic()
+        assert remaining > 0, f'Watcher did not publish running; phase={phase}, transient={transient}'
+        time.sleep(min(.02, remaining))
 
 
 def runtime_safety_checks(helper, fixture):
@@ -166,6 +211,7 @@ def main():
             wait.write_text('#include <stdio.h>\nint main(void){puts("READY");fflush(stdout);getchar();puts("DONE");return 0;}\n', encoding='utf-8')
             active = build(wait)
             p = subprocess.Popen([active['executable']], stdin=subprocess.PIPE, stdout=subprocess.PIPE, creationflags=CREATE_NO_WINDOW)
+            watcher = None
             try:
                 assert p.stdout.readline().strip() == b'READY'
                 times = [wintypes.FILETIME() for _ in range(4)]
@@ -175,19 +221,38 @@ def main():
                 wrong = args.copy(); wrong[6] = str(created + 1)
                 subprocess.run([str(HELPER), *wrong], check=True, timeout=5, creationflags=CREATE_NO_WINDOW)
                 assert Path(active['executable']).exists() and json.loads(Path(active['manifest']).read_text(encoding='utf-8'))['Phase'] == 'ready'
-                watcher = subprocess.Popen([str(HELPER), *args], creationflags=CREATE_NO_WINDOW)
-                for _ in range(100):
-                    if json.loads(Path(active['manifest']).read_text(encoding='utf-8'))['Phase'] == 'running': break
-                    time.sleep(.02)
+                watcher = subprocess.Popen([str(HELPER), *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=CREATE_NO_WINDOW)
+                running = wait_running_manifest(Path(active['manifest']), watcher)
+                assert running['ProcessId'] == p.pid and running['CreationFileTime'] == created
                 assert Path(active['executable']).exists()
                 command(['clear'])
                 assert Path(active['executable']).exists()
-                p.communicate(b'\n', timeout=5); watcher.wait(timeout=10)
-                assert watcher.returncode == 0 and not Path(active['executable']).exists()
+                p.communicate(b'\n', timeout=5)
+                _, watcher_error = watcher.communicate(timeout=10)
+                assert watcher.returncode == 0, watcher_error.decode('utf-8', errors='replace')
+                assert not Path(active['executable']).exists()
                 assert Path(active['executable']).with_name('program.obj').exists()
                 record('PID identity checked / running exe protected / exit removes only exe and retains object cache')
             finally:
-                if p.poll() is None: p.kill(); p.wait()
+                failed = sys.exc_info()[0] is not None
+                cleanup_errors = []
+                try:
+                    if p.poll() is None: p.kill()
+                    p.communicate(timeout=5)
+                except Exception as error: cleanup_errors.append(str(error))
+                if watcher is not None:
+                    try:
+                        try:
+                            watcher.communicate(timeout=10)
+                        except subprocess.TimeoutExpired:
+                            watcher.kill(); watcher.communicate(timeout=5)
+                            cleanup_errors.append('Watcher needed termination after the fixture process exited.')
+                    except Exception as error:
+                        cleanup_errors.append('Watcher cleanup: ' + str(error))
+                if cleanup_errors:
+                    if not failed: raise AssertionError('; '.join(cleanup_errors))
+                    print('[Fixture cleanup] ' + '; '.join(cleanup_errors), file=sys.stderr)
+
 
             # The older manifest must not point at a subsequent build, even for the same source.
             next_run = build(wait)
