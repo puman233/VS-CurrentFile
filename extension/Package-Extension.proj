@@ -1,12 +1,20 @@
 <Project DefaultTargets="Files" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <UsingTask TaskName="GenerateFileManifest" AssemblyFile="$(BuildTools)\tools\VSSDK\Microsoft.VisualStudio.Sdk.BuildTasks.dll" />
+  <PropertyGroup>
+    <PayloadDirectory Condition="'$(PayloadDirectory)'==''">$(MSBuildThisFileDirectory)..\out\extension\</PayloadDirectory>
+    <FileManifest Condition="'$(FileManifest)'==''">$(PayloadDirectory)files.json</FileManifest>
+  </PropertyGroup>
   <ItemGroup>
-    <Files Include="$(MSBuildThisFileDirectory)..\out\extension\CLearn.CurrentFile.dll"><TargetPath>CLearn.CurrentFile.dll</TargetPath></Files>
+    <Files Include="$(PayloadDirectory)CLearn.CurrentFile.dll"><TargetPath>CLearn.CurrentFile.dll</TargetPath></Files>
     <Files Include="$(MSBuildThisFileDirectory)CLearn.CurrentFile.pkgdef"><TargetPath>CLearn.CurrentFile.pkgdef</TargetPath></Files>
-    <Files Include="$(MSBuildThisFileDirectory)..\out\extension\VSCurrentFile.Build.exe"><TargetPath>VSCurrentFile.Build.exe</TargetPath></Files>
-    <Files Include="$(MSBuildThisFileDirectory)..\out\extension\ConsoleUtf8.c"><TargetPath>ConsoleUtf8.c</TargetPath></Files>
+    <Files Include="$(PayloadDirectory)VSCurrentFile.Build.exe"><TargetPath>VSCurrentFile.Build.exe</TargetPath></Files>
+    <Files Include="$(PayloadDirectory)ConsoleUtf8.c"><TargetPath>ConsoleUtf8.c</TargetPath></Files>
+    <Files Include="$(PayloadDirectory)CLearn.CurrentFile.pdb" Condition="'$(IncludeDebugSymbols)'=='true'"><TargetPath>CLearn.CurrentFile.pdb</TargetPath></Files>
+    <Files Include="$(PayloadDirectory)VSCurrentFile.Build.pdb" Condition="'$(IncludeDebugSymbols)'=='true'"><TargetPath>VSCurrentFile.Build.pdb</TargetPath></Files>
+    <Files Include="$(MSBuildThisFileDirectory)..\LICENSE"><TargetPath>LICENSE</TargetPath></Files>
+    <Files Include="$(MSBuildThisFileDirectory)..\THIRD_PARTY_NOTICES.md"><TargetPath>THIRD_PARTY_NOTICES.md</TargetPath></Files>
   </ItemGroup>
   <Target Name="Files">
-    <GenerateFileManifest FileItems="@(Files)" FileManifest="$(MSBuildThisFileDirectory)..\out\extension\files.json" />
+    <GenerateFileManifest FileItems="@(Files)" FileManifest="$(FileManifest)" />
   </Target>
 </Project>

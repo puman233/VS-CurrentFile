@@ -51,33 +51,58 @@ namespace CLearn
             var menu = menus = (OleMenuCommandService)await GetServiceAsync(typeof(IMenuCommandService));
             var toggle = new OleMenuCommand((s, e) => ToggleMode(), new CommandID(Commands, 0x0100));
             toggle.BeforeQueryStatus += (s, e) => {
-                try { bool current = UserSettings.Load(root).CurrentFile(Workspace()); toggle.Text = "VS Current File: " + (current ? "当前文件模式（点击切回项目）" : "原生项目模式（点击运行当前文件）"); toggle.Checked = current; toggle.Enabled = !busy && dte.Debugger.CurrentMode == dbgDebugMode.dbgDesignMode; }
+                try { bool current = LoadSettings().CurrentFile(Workspace()); toggle.Text = "VS Current File: " + (current ? "当前文件模式（点击切回项目）" : "原生项目模式（点击运行当前文件）"); toggle.Checked = current; toggle.Enabled = !busy && dte.Debugger.CurrentMode == dbgDebugMode.dbgDesignMode; }
                 catch { toggle.Enabled = false; }
             };
             menu.AddCommand(toggle);
             menu.AddCommand(new OleMenuCommand((s, e) => ShowOptionPage(typeof(CurrentFileOptions)), new CommandID(Commands, 0x0101)));
             // Preserve existing launch bindings. Only copy a legacy restore backup when one is discovered.
             TryCopyLegacyBackup(dte.ActiveDocument?.FullName);
-            _ = JoinableTaskFactory.RunAsync(async () => { await Task.Run(() => Cleanup.Sweep(root, false)); });
-            Write("VS Current File 1.1.0 loaded. F5: debug active .c/.cpp; Ctrl+F5: run. Tools menu switches project mode.\n");
+            _ = JoinableTaskFactory.RunAsync(() => SweepAsync(false));
+            Write("VS Current File " + Store.Version + " loaded. F5: debug active .c/.cpp; Ctrl+F5: run. Tools menu switches project mode.\n");
         }
 
         internal void ToggleMode()
         {
             ThreadHelper.ThrowIfNotOnUIThread();
             if (busy || dte.Debugger.CurrentMode != dbgDebugMode.dbgDesignMode) return;
-            string workspace = Workspace(); var settings = UserSettings.Load(root);
-            bool value = !settings.CurrentFile(workspace);
-            if (workspace == null) settings.DefaultCurrentFile = value; else settings.Workspaces[workspace.ToUpperInvariant()] = value;
-            settings.Save(root);
-            Write("[Mode] " + (value ? "Current file" : "Native project") + " / " + (workspace ?? "standalone documents") + "\n");
+            try
+            {
+                string workspace = Workspace();
+                var saved = SettingsStore.Update(root, latest => {
+                    string value = latest.CurrentFile(workspace) ? "NativeProject" : "CurrentFile";
+                    if (workspace == null) latest.Defaults.Mode = value;
+                    else {
+                        string key = UserSettings.Key(workspace); SettingsValues local;
+                        if (!latest.WorkspaceOverrides.TryGetValue(key, out local)) latest.WorkspaceOverrides[key] = local = new SettingsValues();
+                        local.Mode = value;
+                    }
+                });
+                Write("[Mode] " + saved.Resolve(workspace).Mode + " / " + (workspace ?? "standalone documents") + "\n");
+            }
+            catch (Exception ex) { Write("[Settings] " + ex.Message + "\n"); }
         }
-        internal bool CurrentMode => UserSettings.Load(root).CurrentFile(Workspace());
+        private UserSettings LoadSettings()
+        {
+            var settings = UserSettings.Load(root);
+            if (!string.IsNullOrEmpty(settings.Warning)) Write("[Settings] " + settings.Warning + "\n");
+            return settings;
+        }
+        internal string CurrentWorkspace => Workspace();
+        internal bool CurrentMode => LoadSettings().CurrentFile(Workspace());
         internal void ClearCache()
         {
             ThreadHelper.ThrowIfNotOnUIThread();
             if (busy) { Write("Build in progress; cache cleanup skipped.\n"); return; }
-            JoinableTaskFactory.RunAsync(async () => { int count = await Task.Run(() => Cleanup.Sweep(root, true)); Write("[Cache] Cleaned " + count + " completed runs; active and prepared runs retained.\n"); });
+            JoinableTaskFactory.RunAsync(() => SweepAsync(true));
+        }
+        private async Task SweepAsync(bool clearAll)
+        {
+            try {
+                int count = await Task.Run(() => Cleanup.Sweep(root, clearAll));
+                if (clearAll) Write("[Cache] Cleaned " + count + " completed runs; active and prepared runs retained.\n");
+            }
+            catch (Exception ex) { Write("[Cache] Cleanup could not finish: " + ex.Message + "\n"); }
         }
         private string Workspace()
         {
@@ -103,7 +128,7 @@ namespace CLearn
         {
             ThreadHelper.ThrowIfNotOnUIThread();
             if (disposed || group != VSConstants.GUID_VSStandardCommandSet97 || !IsStart(id) || dte.Debugger.CurrentMode != dbgDebugMode.dbgDesignMode) return false;
-            try { return NativeFile(dte.ActiveDocument) && UserSettings.Load(root).CurrentFile(Workspace()); }
+            try { return NativeFile(dte.ActiveDocument) && LoadSettings().CurrentFile(Workspace()); }
             catch (Exception ex) { Write("[Settings] " + ex.Message + "\n"); return false; }
         }
         private static bool IsStart(uint id) => id == (uint)VSConstants.VSStd97CmdID.Start || id == (uint)VSConstants.VSStd97CmdID.StartNoDebug;
@@ -124,13 +149,18 @@ namespace CLearn
             Document document = dte.ActiveDocument;
             // Capture before any await; switching tabs cannot change this request.
             string source = document.FullName;
-            var settings = UserSettings.Load(root);
-            busy = true;
-            JoinableTaskFactory.RunAsync(() => BuildAndLaunchAsync(source, document, id == (uint)VSConstants.VSStd97CmdID.Start, settings));
+            try
+            {
+                string workspace = Workspace();
+                var settings = LoadSettings().Resolve(workspace);
+                busy = true;
+                JoinableTaskFactory.RunAsync(() => BuildAndLaunchAsync(source, document, id == (uint)VSConstants.VSStd97CmdID.Start, settings, workspace));
+            }
+            catch (Exception ex) { Write("[Settings] " + ex.Message + "\n"); }
             return VSConstants.S_OK;
         }
         private void Write(string text) => output?.OutputStringThreadSafe(text);
-        private async Task BuildAndLaunchAsync(string source, Document document, bool debug, UserSettings settings)
+        private async Task BuildAndLaunchAsync(string source, Document document, bool debug, SettingsValues settings, string workspace)
         {
             try
             {
@@ -141,24 +171,25 @@ namespace CLearn
                     source = document.FullName; // Save As may give an untitled document its first disk path.
                 }
                 if (!File.Exists(source)) throw new InvalidOperationException("Save the active file before running it.");
+                string workingDirectory = settings.ResolveWorkingDirectory(source, workspace);
                 TryCopyLegacyBackup(source);
                 string vsRoot = Directory.GetParent(Directory.GetParent(dte.FullName).FullName).Parent.FullName;
                 string request = Path.Combine(root, "Requests", Guid.NewGuid().ToString("N") + ".json");
                 Directory.CreateDirectory(Path.GetDirectoryName(request));
                 Write("\n[Current file] " + source + "\n[Mode] " + (debug ? "Debug" : "Run") + " / " + settings.Configuration + "\n");
                 Store.Audit(root, new { phase = "build", source, debug, configuration = settings.Configuration, utc = DateTime.UtcNow });
-                int code = await Task.Run(() => RunHelper(new[] { "build", "--source", source, "--configuration", settings.Configuration, "--vs", vsRoot, "--result", request }, true));
+                int code = await Task.Run(() => RunHelper(new[] { "build", "--source", source, "--configuration", settings.Configuration, "--vs", vsRoot, "--result", request, "--c-standard", settings.CStandard, "--cpp-standard", settings.CppStandard, "--working-directory", workingDirectory }, true));
                 await JoinableTaskFactory.SwitchToMainThreadAsync();
                 if (disposed) return;
                 if (code != 0 || !File.Exists(request)) throw new InvalidOperationException("Build failed; no previous executable was started. See VS Current File output.");
                 var built = Store.Read<BuildResult>(request);
-                if (!built.success || !File.Exists(built.executable) || !string.Equals(built.source, source, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("Build result does not match the captured source.");
+                if (!built.success || !File.Exists(built.executable) || !string.Equals(built.source, source, StringComparison.OrdinalIgnoreCase) || built.configuration != settings.Configuration || !string.Equals(built.workingDirectory, workingDirectory, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("Build result does not match the captured source.");
                 Store.Within(built.executable, Path.Combine(root, "Cache"));
                 if (dte.Debugger.CurrentMode != dbgDebugMode.dbgDesignMode) throw new InvalidOperationException("Another debug session started; launch cancelled.");
                 var debugger = (IVsDebugger4)await GetServiceAsync(typeof(SVsShellDebugger));
                 var targets = new[] { new VsDebugTargetInfo4 {
                     dlo = (uint)DEBUG_LAUNCH_OPERATION.DLO_CreateProcess,
-                    bstrExe = built.executable, bstrCurDir = built.workingDirectory, bstrArg = "",
+                    bstrExe = built.executable, bstrCurDir = built.workingDirectory, bstrArg = settings.Arguments,
                     guidLaunchDebugEngine = VSConstants.DebugEnginesGuids.NativeOnly_guid,
                     LaunchFlags = (uint)__VSDBGLAUNCHFLAGS158.DBGLAUNCH_IntegratedConsole | (debug ? 0u : (uint)__VSDBGLAUNCHFLAGS.DBGLAUNCH_NoDebug),
                     fSendToOutputWindow = false
@@ -169,7 +200,7 @@ namespace CLearn
                 if (pid > 0)
                 {
                     // Independent watcher survives closing VS; each unique run has its own locked manifest.
-                    StartWatcher(built.manifest, pid, created, settings.DeleteExeOnExit);
+                    StartWatcher(built.manifest, pid, created, settings.DeleteExeOnExit.Value);
                 }
                 else Write("[Cleanup] VS returned no target PID; executable retained for safe manual cache cleanup.\n");
                 Store.Audit(root, new { phase = "launched", source, debug, executable = built.executable, workingDirectory = built.workingDirectory, processId = pid, creationTime = created, utc = DateTime.UtcNow });

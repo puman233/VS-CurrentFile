@@ -12,8 +12,19 @@ namespace VSCurrentFile
 {
     public static class Store
     {
-        public const string Version = "1.1.0";
-        public static string DefaultRoot => Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VS-CurrentFile");
+        public const string Version = "1.1.1";
+        public static string DefaultRoot
+        {
+            get
+            {
+#if DEBUG
+                // Process-local injection for an isolated GUI test host; absent from Release IL.
+                string testRoot = Environment.GetEnvironmentVariable("VS_CURRENT_FILE_TEST_STATE");
+                if (!string.IsNullOrWhiteSpace(testRoot)) return Path.GetFullPath(testRoot);
+#endif
+                return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "VS-CurrentFile");
+            }
+        }
         public static readonly Encoding Utf8 = new UTF8Encoding(false);
         public static T Read<T>(string file) => new JavaScriptSerializer().Deserialize<T>(File.ReadAllText(file, Utf8));
         public static void Write(string file, object value)
@@ -62,24 +73,6 @@ namespace VSCurrentFile
         }
     }
 
-    public sealed class UserSettings
-    {
-        public string Configuration { get; set; } = "Debug";
-        public bool DeleteExeOnExit { get; set; } = true;
-        public bool DefaultCurrentFile { get; set; } = true;
-        public Dictionary<string, bool> Workspaces { get; set; } = new Dictionary<string, bool>();
-        public static UserSettings Load(string root)
-        {
-            string path = Path.Combine(root, "settings.json");
-            var settings = File.Exists(path) ? Store.Read<UserSettings>(path) : new UserSettings();
-            if (settings.Configuration != "Debug" && settings.Configuration != "Release") throw new InvalidOperationException("Invalid configuration in VS Current File settings.");
-            if (settings.Workspaces == null) settings.Workspaces = new Dictionary<string, bool>();
-            return settings;
-        }
-        public bool CurrentFile(string workspace) => workspace != null && Workspaces.ContainsKey(workspace.ToUpperInvariant()) ? Workspaces[workspace.ToUpperInvariant()] : DefaultCurrentFile;
-        public void Save(string root) => Store.Write(Path.Combine(root, "settings.json"), this);
-    }
-
     public sealed class BuildResult
     {
         public bool success { get; set; }
@@ -116,7 +109,8 @@ namespace VSCurrentFile
                 process.Start(); process.BeginOutputReadLine(); process.BeginErrorReadLine(); process.WaitForExit(); return process.ExitCode;
             }
         }
-        public static BuildResult Build(string source, string configuration, string vsRoot, string root, Action<string> log)
+        public static BuildResult Build(string source, string configuration, string vsRoot, string root, Action<string> log,
+            string cStandard = "c17", string cppStandard = "c++20", string workingDirectory = null)
         {
             var result = new BuildResult { success = false, source = source, configuration = configuration };
             string manifest = null; RunRecord record = null;
@@ -126,7 +120,10 @@ namespace VSCurrentFile
                 if (!File.Exists(source)) throw new InvalidOperationException("Save the source file before building.");
                 bool isC = Path.GetExtension(source).Equals(".c", StringComparison.OrdinalIgnoreCase);
                 if (!isC && !Path.GetExtension(source).Equals(".cpp", StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("Only .c and .cpp are supported.");
-                if (configuration != "Debug" && configuration != "Release") throw new InvalidOperationException("Configuration must be Debug or Release.");
+                var options = SettingsValues.Factory(); options.Configuration = configuration;
+                options.CStandard = cStandard; options.CppStandard = cppStandard;
+                if (workingDirectory != null) options.WorkingDirectory = new DirectorySettings { Kind = "Custom", CustomPath = workingDirectory };
+                string resolvedDirectory = options.ResolveWorkingDirectory(source, null);
                 string key = Store.Hash(source.ToUpperInvariant());
                 string dir = Path.Combine(root, "Cache", Store.Version, key, configuration, Guid.NewGuid().ToString("N"));
                 Store.Within(Path.Combine(dir, "program.exe"), Path.Combine(root, "Cache"));
@@ -151,7 +148,7 @@ namespace VSCurrentFile
                         (configuration == "Debug" ? "/Od /Z7 /MDd " : "/O2 /Z7 /MD ");
                     log("[Compile] " + source);
                     string obj = Path.Combine(dir, "program.obj"), consoleObj = Path.Combine(dir, "console.obj");
-                    code = Run(compiler, common + (isC ? "/TC /std:c17 " : "/TP /std:c++20 /EHsc ") + Store.Quote(source) + " /Fo" + Store.Quote(obj), dir, environment, log);
+                    code = Run(compiler, common + (isC ? "/TC /std:" + cStandard + " " : "/TP /std:" + cppStandard + " /EHsc ") + Store.Quote(source) + " /Fo" + Store.Quote(obj), dir, environment, log);
                     if (code != 0) throw new InvalidOperationException("Compilation failed; no executable was handed off.");
                     string console = Path.Combine(Path.GetDirectoryName(typeof(Builder).Assembly.Location), "ConsoleUtf8.c");
                     code = Run(compiler, common + "/TC " + Store.Quote(console) + " /Fo" + Store.Quote(consoleObj), dir, environment, log);
@@ -160,7 +157,7 @@ namespace VSCurrentFile
                         " /PDB:" + Store.Quote(Path.Combine(dir, "program.pdb")) + " " + Store.Quote(obj) + " " + Store.Quote(consoleObj), dir, environment, log);
                     if (code != 0 || !File.Exists(record.Executable)) throw new InvalidOperationException("Link failed. This mode requires a standalone main; use native project mode for multi-source programs.");
                     record.Phase = "ready"; Store.Write(manifest, record);
-                    result.success = true; result.executable = record.Executable; result.manifest = manifest; result.workingDirectory = Path.GetDirectoryName(source);
+                    result.success = true; result.executable = record.Executable; result.manifest = manifest; result.workingDirectory = resolvedDirectory;
                 }
             }
             catch (Exception ex)
@@ -178,7 +175,12 @@ namespace VSCurrentFile
         {
             Store.Within(manifest, Path.Combine(root, "Cache"));
             if (Path.GetFileName(manifest) != "run.json") throw new InvalidOperationException("Not a run manifest.");
-            var record = Store.Read<RunRecord>(manifest);
+            RunRecord record;
+            try { record = Store.Read<RunRecord>(manifest); }
+            catch (Exception ex) when (ex is ArgumentException || ex is FormatException)
+            { throw new InvalidOperationException("Run manifest is not valid JSON.", ex); }
+            if (record == null || string.IsNullOrWhiteSpace(record.Id) || string.IsNullOrWhiteSpace(record.Executable))
+                throw new InvalidOperationException("Run manifest is missing its identity.");
             string dir = Path.GetDirectoryName(Path.GetFullPath(manifest));
             if (record.Id != Path.GetFileName(dir) || !string.Equals(Path.GetFullPath(record.Executable), Path.Combine(dir, "program.exe"), StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Run identity does not match its cache directory.");
@@ -222,8 +224,9 @@ namespace VSCurrentFile
                     {
                         var record = Validate(root, manifest);
                         if (record.Phase != "exited" || !record.DeleteExe) return false;
+                        bool existed = File.Exists(record.Executable);
                         File.Delete(record.Executable); record.Phase = "cleaned"; Store.Write(manifest, record);
-                        Store.Audit(root, new { phase = "exe-deleted", executable = record.Executable, utc = DateTime.UtcNow }); return true;
+                        if (existed) Store.Audit(root, new { phase = "exe-deleted", executable = record.Executable, utc = DateTime.UtcNow }); return existed;
                     }
                 }
                 catch (IOException) { Thread.Sleep(250); }
@@ -250,7 +253,7 @@ namespace VSCurrentFile
                         if (gone) using (var gate = new FileStream(Path.Combine(run, "run.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
                         { record = Validate(root, manifest); record.Phase = "exited"; Store.Write(manifest, record); }
                     }
-                    if (Retry(root, manifest)) count++;
+                    bool changed = Retry(root, manifest);
                     if (clearAll)
                     {
                         using (var gate = new FileStream(Path.Combine(run, "run.lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None))
@@ -259,12 +262,13 @@ namespace VSCurrentFile
                             if (record.Phase != "exited" && record.Phase != "cleaned" && record.Phase != "failed") continue;
                             // Never recurse or follow links; remove only our known flat run artifacts.
                             foreach (string name in new[] { "program.exe", "program.obj", "console.obj", "program.pdb", "program.ilk" })
-                            { string file = Path.Combine(run, name); Store.Within(file, cache); File.Delete(file); }
-                            count++;
+                            { string file = Path.Combine(run, name); Store.Within(file, cache); if (File.Exists(file)) { File.Delete(file); changed = true; } }
                         }
                     }
+                    if (changed) count++;
                 }
-                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is InvalidOperationException) { }
+                catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException || ex is InvalidOperationException || ex is ArgumentException)
+                { Store.Audit(root, new { phase = "cleanup-skipped", run = Path.GetFileName(run), reason = ex.GetType().Name, utc = DateTime.UtcNow }); }
             }
             return count;
         }

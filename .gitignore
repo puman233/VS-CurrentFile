@@ -1,7 +1,43 @@
+# Build and IDE output
 /out/
 /.vs/
+/.idea/
+/.vscode/
 **/bin/
 **/obj/
 *.user
 *.suo
+*.vsix
+*.nupkg
+*.dll
+*.exe
+*.pdb
+*.obj
+*.ilk
 __pycache__/
+*.py[cod]
+
+# Local credentials and machine configuration
+.env
+.env.*
+!.env.example
+!.env.*.example
+/.aws/
+/.ssh/
+/.codex/
+*.pem
+*.key
+*.pfx
+*.p12
+*.snk
+
+# Runtime state, diagnostics and private review artifacts
+/Cache/
+/Requests/
+/Backups/
+/settings.json
+/launch-events.jsonl
+/.reviews/
+*.log
+*.tmp
+*.bak
