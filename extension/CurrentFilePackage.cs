@@ -211,7 +211,7 @@ namespace CLearn
                 if (!File.Exists(request)) throw new InvalidOperationException("Build failed without a result; no previous executable was started. See VS Current File output.");
                 var built = Store.Read<BuildResult>(request);
                 if (built == null || !string.Equals(built.source, source, StringComparison.OrdinalIgnoreCase) || built.configuration != settings.Configuration) throw new InvalidOperationException("Build result does not match the captured source.");
-                ShowDiagnostics(built.diagnostics);
+                ShowDiagnostics(built.diagnostics, built.diagnosticSummary);
                 if (built.timings != null) Write("[Timing] environment " + Milliseconds(built.timings.environmentMs) + " ms; compile " + Milliseconds(built.timings.compileMs) + " ms; link " + Milliseconds(built.timings.linkMs) + " ms; total " + Milliseconds(built.timings.totalMs) + " ms.\n");
                 if (code != 0 || !built.success) throw new InvalidOperationException("Build failed; no previous executable was started. See VS Current File output and Error List.");
                 if (!File.Exists(built.executable) || !string.Equals(built.workingDirectory, workingDirectory, StringComparison.OrdinalIgnoreCase)) throw new InvalidOperationException("Build result does not match the captured source or working directory.");
@@ -256,7 +256,7 @@ namespace CLearn
                 Column = diagnostic.column > 0 ? diagnostic.column - 1 : -1
             };
         }
-        private void ShowDiagnostics(List<BuildDiagnostic> diagnostics)
+        private void ShowDiagnostics(List<BuildDiagnostic> diagnostics, string summary)
         {
             ThreadHelper.ThrowIfNotOnUIThread();
             if (errors == null || diagnostics == null) return;
@@ -267,6 +267,7 @@ namespace CLearn
                 if (!string.IsNullOrEmpty(diagnostic.file) && diagnostic.line > 0) task.Navigate += NavigateDiagnostic;
                 errors.Tasks.Add(task);
             }
+            if (!string.IsNullOrEmpty(summary)) errors.Tasks.Add(CreateDiagnosticTask(new BuildDiagnostic { severity = "message", code = "VSCF_DIAGNOSTICS", message = summary }));
             if (errors.Tasks.Count > 0) errors.Show();
         }
         private void NavigateDiagnostic(object sender, EventArgs e)
