@@ -5,12 +5,12 @@ import json
 import os
 import subprocess
 import tempfile
-import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'out/runtime-tests'
 HELPER = ROOT / 'out/extension/VSCurrentFile.Build.exe'
 PS = Path(os.environ['SystemRoot']) / 'System32/WindowsPowerShell/v1.0/powershell.exe'
+CREATE_NO_WINDOW = 0x08000000
 
 
 def quote(value):
@@ -31,13 +31,14 @@ def main():
         print('PASS:', name, flush=True)
 
     def command(*arguments):
-        return subprocess.run([str(HELPER), *map(str, arguments)], capture_output=True, timeout=15)
+        return subprocess.run([str(HELPER), *map(str, arguments)], capture_output=True, timeout=15,
+                              creationflags=CREATE_NO_WINDOW)
 
     def settings(state, script):
         prefix = "$ErrorActionPreference='Stop'; [void][Reflection.Assembly]::LoadFrom(" + quote(HELPER) + "); $root=" + quote(state) + "; "
         p = subprocess.run([str(PS), '-NoProfile', '-NonInteractive', '-Command', prefix + script],
-                           capture_output=True, timeout=20)
-        assert p.returncode == 0, 'Settings regression failed; inspect the isolated fixture, not user state.'
+                           capture_output=True, timeout=20, creationflags=CREATE_NO_WINDOW)
+        assert p.returncode == 0, 'Settings regression failed in isolated fixture: ' + p.stderr.decode('utf-8', errors='replace')
 
     try:
         with tempfile.TemporaryDirectory(prefix='case-', dir=OUT) as temporary:
@@ -59,7 +60,7 @@ def main():
                 assert again.returncode == 0 and again.stdout.strip() == b'0', 'An empty clear must count zero runs'
                 record('corrupt run isolated; one changed run counted once; empty clear returns zero')
             if args.case in ('settings', 'all'):
-                for name, raw in [('truncated', '{'), ('null', 'null'), ('invalid_enum', '{"SchemaVersion":2,"Defaults":{"Configuration":"Unsupported"}}')]:
+                for name, raw in [('truncated', '{'), ('null', 'null'), ('invalid_enum', '{"SchemaVersion":3,"Defaults":{"Configuration":"Unsupported"}}')]:
                     state = temp / name; state.mkdir()
                     (state / 'settings.json').write_text(raw, encoding='utf-8')
                     settings(state, "$s=[VSCurrentFile.UserSettings]::Load($root); if ($s.CurrentFile($null)) { throw 'Recovery must use native mode' }; if (!(Get-ChildItem (Join-Path $root 'Backups') -File)) { throw 'Original missing' }")
@@ -71,10 +72,32 @@ def main():
                 raw = json.dumps({'Configuration': 'Release', 'DeleteExeOnExit': False,
                                   'DefaultCurrentFile': False, 'Workspaces': {workspace: True}})
                 (state / 'settings.json').write_text(raw, encoding='utf-8')
-                settings(state, "$s=[VSCurrentFile.UserSettings]::Load($root); $v=$s.Resolve(" + quote(workspace) + "); if ($s.SchemaVersion -ne 2 -or $v.Mode -ne 'CurrentFile' -or $v.Configuration -ne 'Release' -or $v.DeleteExeOnExit) {throw 'Migration changed existing settings'}; [void][VSCurrentFile.UserSettings]::Load($root)")
+                settings(state, "$s=[VSCurrentFile.UserSettings]::Load($root); $v=$s.Resolve(" + quote(workspace) + "); if ($s.SchemaVersion -ne 3 -or $v.Mode -ne 'CurrentFile' -or $v.Configuration -ne 'Release' -or $v.DeleteExeOnExit -or $v.IncludeDirectories -ne '' -or $v.PreprocessorDefinitions -ne '') {throw 'Migration changed existing settings'}; [void][VSCurrentFile.UserSettings]::Load($root)")
                 backups = list((state / 'Backups').glob('*.json'))
                 assert len(backups) == 1 and backups[0].read_text('utf-8') == raw
                 record('legacy migration preserves global values and workspace mode; backs up exactly once')
+
+                state = temp / 'version-two'; state.mkdir()
+                second_workspace = str(temp / 'workspace-two')
+                defaults = {'Mode': 'NativeProject', 'Configuration': 'Release', 'CStandard': 'c11',
+                            'CppStandard': 'c++17', 'Arguments': '--old "value space"',
+                            'WorkingDirectory': {'Kind': 'Custom', 'CustomPath': str(temp)}, 'DeleteExeOnExit': False}
+                overrides = {workspace: {'Mode': 'CurrentFile', 'Arguments': '', 'CStandard': 'c17'},
+                             second_workspace: {'Configuration': 'Debug', 'CppStandard': 'c++14',
+                                                'WorkingDirectory': {'Kind': 'Source', 'CustomPath': ''}, 'DeleteExeOnExit': True}}
+                raw = json.dumps({'SchemaVersion': 2, 'Defaults': defaults, 'WorkspaceOverrides': overrides})
+                (state / 'settings.json').write_text(raw, encoding='utf-8')
+                settings(state, "$s=[VSCurrentFile.UserSettings]::Load($root); if ($s.SchemaVersion -ne 3 -or $s.Defaults.IncludeDirectories -ne '' -or $s.Defaults.PreprocessorDefinitions -ne '') {throw 'Version-two migration failed'}; [void][VSCurrentFile.UserSettings]::Load($root)")
+                migrated = json.loads((state / 'settings.json').read_text('utf-8-sig'))
+                assert migrated['SchemaVersion'] == 3
+                assert all(migrated['Defaults'][key] == value for key, value in defaults.items())
+                for name, values in overrides.items():
+                    stored = migrated['WorkspaceOverrides'][name.upper()]
+                    assert all(stored[key] == value for key, value in values.items())
+                    assert stored['IncludeDirectories'] is None and stored['PreprocessorDefinitions'] is None
+                backups = list((state / 'Backups').glob('*.json'))
+                assert len(backups) == 1 and backups[0].read_text('utf-8') == raw
+                record('schema two migrates every existing field and workspace override once; new global fields empty and local fields inherit')
 
                 state = temp / 'inheritance'
                 settings(state, r'''
@@ -82,18 +105,29 @@ $w = Join-Path $root 'workspace'
 $s = New-Object VSCurrentFile.SettingsSession($root, $w)
 $s.Draft.Defaults.Arguments = 'GLOBAL ARGUMENT'
 $s.Draft.Defaults.Configuration = 'Release'
+$s.Draft.Defaults.IncludeDirectories = "../global include`r`n../shared"
+$s.Draft.Defaults.PreprocessorDefinitions = "GLOBAL=1`nTEXT=`"space value`""
 $s.Local().Arguments = ''
+$s.Local().IncludeDirectories = ''
+$s.Local().PreprocessorDefinitions = ''
 $s.Local().CStandard = 'c11'
 $s.Apply()
 $v = [VSCurrentFile.UserSettings]::Load($root).Resolve($w)
-if ($v.Arguments -ne '' -or $v.Configuration -ne 'Release' -or $v.CStandard -ne 'c11') {throw 'Inheritance failed'}
+if ($v.Arguments -ne '' -or $v.Configuration -ne 'Release' -or $v.CStandard -ne 'c11' -or $v.IncludeDirectories -ne '' -or $v.PreprocessorDefinitions -ne '') {throw 'Inheritance failed'}
+$local=$s.Local()
+[VSCurrentFile.SettingsValues].GetProperty('IncludeDirectories').SetValue($local,$null,$null)
+[VSCurrentFile.SettingsValues].GetProperty('PreprocessorDefinitions').SetValue($local,$null,$null)
+$s.Apply()
+$v = [VSCurrentFile.UserSettings]::Load($root).Resolve($w)
+if ($v.IncludeDirectories -ne "../global include`r`n../shared" -or $v.PreprocessorDefinitions -ne "GLOBAL=1`nTEXT=`"space value`"") {throw 'Null compiler fields did not inherit'}
 $s.ResetWorkspace(); $s.Apply()
 $v = [VSCurrentFile.UserSettings]::Load($root).Resolve($w)
 if ($v.Arguments -ne 'GLOBAL ARGUMENT' -or $v.CStandard -ne 'c17') {throw 'Reset inheritance failed'}
 $s.ResetGlobal(); $s.Apply()
-if ([VSCurrentFile.UserSettings]::Load($root).Resolve($w).Configuration -ne 'Debug') {throw 'Reset defaults failed'}
+$v = [VSCurrentFile.UserSettings]::Load($root).Resolve($w)
+if ($v.Configuration -ne 'Debug' -or $v.IncludeDirectories -ne '' -or $v.PreprocessorDefinitions -ne '') {throw 'Reset defaults failed'}
 ''')
-                record('field inheritance, explicit empty arguments and both reset operations')
+                record('field inheritance, null and explicit empty compiler lists, empty arguments and both reset operations')
 
                 state = temp / 'sessions'
                 settings(state, r'''
@@ -102,26 +136,33 @@ $a = New-Object VSCurrentFile.SettingsSession($root, $w)
 $b = New-Object VSCurrentFile.SettingsSession($root, $w)
 $a.Draft.Defaults.CStandard = 'c11'; $a.Local().Arguments = 'FIRST'
 $b.Draft.Defaults.Configuration = 'Release'; $b.Local().CppStandard = 'c++17'
+$a.Draft.Defaults.IncludeDirectories = '../global'; $a.Local().PreprocessorDefinitions = 'FIRST=1'
+$b.Draft.Defaults.PreprocessorDefinitions = 'GLOBAL=2'; $b.Local().IncludeDirectories = '../local'
 $a.Apply(); $b.Apply()
 $v = [VSCurrentFile.UserSettings]::Load($root).Resolve($w)
-if ($v.CStandard -ne 'c11' -or $v.Configuration -ne 'Release' -or $v.Arguments -ne 'FIRST' -or $v.CppStandard -ne 'c++17') {throw 'Lost concurrent edits'}
+if ($v.CStandard -ne 'c11' -or $v.Configuration -ne 'Release' -or $v.Arguments -ne 'FIRST' -or $v.CppStandard -ne 'c++17' -or $v.IncludeDirectories -ne '../local' -or $v.PreprocessorDefinitions -ne 'FIRST=1') {throw 'Lost concurrent edits'}
 $cancelled = New-Object VSCurrentFile.SettingsSession($root, $w)
 $cancelled.Local().Arguments = 'NOT APPLIED'
+$cancelled.Draft.Defaults.IncludeDirectories = '../cancelled'; $cancelled.Local().IncludeDirectories = '../cancelled'
+$cancelled.Draft.Defaults.PreprocessorDefinitions = 'CANCELLED'; $cancelled.Local().PreprocessorDefinitions = 'CANCELLED'
 if ([VSCurrentFile.UserSettings]::Load($root).Resolve($w).Arguments -ne 'FIRST') {throw 'Draft wrote before Apply'}
+$saved = [VSCurrentFile.UserSettings]::Load($root)
+if ($saved.Defaults.IncludeDirectories -ne '../global' -or $saved.Defaults.PreprocessorDefinitions -ne 'GLOBAL=2' -or $saved.Resolve($w).IncludeDirectories -ne '../local' -or $saved.Resolve($w).PreprocessorDefinitions -ne 'FIRST=1') {throw 'Compiler draft wrote before Apply'}
 $captured = [VSCurrentFile.UserSettings]::Load($root).Resolve($w)
-$next = New-Object VSCurrentFile.SettingsSession($root, $w); $next.Local().Arguments='NEXT'; $next.Apply()
-if ($captured.Arguments -ne 'FIRST') {throw 'Launch snapshot mutated'}
+$next = New-Object VSCurrentFile.SettingsSession($root, $w); $next.Local().Arguments='NEXT'; $next.Local().IncludeDirectories='../next'; $next.Local().PreprocessorDefinitions='NEXT=3'; $next.Apply()
+if ($captured.Arguments -ne 'FIRST' -or $captured.IncludeDirectories -ne '../local' -or $captured.PreprocessorDefinitions -ne 'FIRST=1') {throw 'Launch snapshot mutated'}
 $other = New-Object VSCurrentFile.SettingsSession($root, (Join-Path $root 'other-workspace'))
 $other.Local().Mode='NativeProject'; $other.Apply()
 if (![VSCurrentFile.UserSettings]::Load($root).CurrentFile($w)) {throw 'Workspace leaked'}
 ''')
                 record('interleaved sessions merge fields; drafts do not save; launch snapshots and workspaces isolated')
 
-                state = temp / 'future'; state.mkdir()
-                raw = '{"SchemaVersion":999,"Untouched":true}'
-                (state / 'settings.json').write_text(raw, encoding='utf-8')
-                settings(state, "$blocked=$false; try {[void][VSCurrentFile.UserSettings]::Load($root)} catch {$blocked=$true}; if (!$blocked) {throw 'Future schema accepted'}")
-                assert (state / 'settings.json').read_text('utf-8') == raw and not (state / 'Backups').exists()
+                for version in (4, 999):
+                    state = temp / f'future-{version}'; state.mkdir()
+                    raw = json.dumps({'SchemaVersion': version, 'Untouched': True})
+                    (state / 'settings.json').write_text(raw, encoding='utf-8')
+                    settings(state, "$blocked=$false; try {[void][VSCurrentFile.UserSettings]::Load($root)} catch {$blocked=$true}; if (!$blocked) {throw 'Future schema accepted'}; $blocked=$false; try {[void][VSCurrentFile.SettingsStore]::Update($root,[Action[VSCurrentFile.UserSettings]]{param($d) $d.Defaults.IncludeDirectories='../new'})} catch {$blocked=$true}; if (!$blocked) {throw 'Future schema overwritten'}")
+                    assert (state / 'settings.json').read_text('utf-8') == raw and not (state / 'Backups').exists()
                 state = temp / 'io'; state.mkdir()
                 settings(state, r'''
 $s=New-Object VSCurrentFile.SettingsSession($root, $null); $s.Draft.Defaults.Arguments='ORIGINAL'; $s.Apply()
@@ -139,9 +180,9 @@ if ([VSCurrentFile.UserSettings]::Load($root).Resolve($null).Arguments -ne 'RETR
                 state = temp / 'processes'; state.mkdir()
                 prefix = "$ErrorActionPreference='Stop'; [void][Reflection.Assembly]::LoadFrom(" + quote(HELPER) + "); $root=" + quote(state) + "; "
                 processes = []
-                for name, assignment in [('a', "$d.Defaults.CStandard='c11'"), ('b', "$d.Defaults.Configuration='Release'")]:
-                    body = "[IO.File]::WriteAllText((Join-Path $root 'ready-" + name + "'),'ready'); $deadline=[DateTime]::UtcNow.AddSeconds(10); while (!(Test-Path (Join-Path $root 'ready-a')) -or !(Test-Path (Join-Path $root 'ready-b'))) {if ([DateTime]::UtcNow -gt $deadline) {throw 'Barrier timeout'}; Start-Sleep -Milliseconds 20}; [void][VSCurrentFile.SettingsStore]::Update($root,[Action[VSCurrentFile.UserSettings]]{param($d) Start-Sleep -Milliseconds 200; " + assignment + "})"
-                    processes.append(subprocess.Popen([str(PS), '-NoProfile', '-NonInteractive', '-Command', prefix + body], stdout=subprocess.PIPE, stderr=subprocess.PIPE))
+                for name, assignment in [('a', "$s.Draft.Defaults.CStandard='c11'; $s.Draft.Defaults.IncludeDirectories='../a'; $s.Local().IncludeDirectories=''"), ('b', "$s.Draft.Defaults.Configuration='Release'; $s.Draft.Defaults.PreprocessorDefinitions='MERGED=1'; $s.Local().PreprocessorDefinitions='LOCAL=2'")]:
+                    body = "$s=New-Object VSCurrentFile.SettingsSession($root,(Join-Path $root 'workspace')); " + assignment + "; [IO.File]::WriteAllText((Join-Path $root 'ready-" + name + "'),'ready'); $deadline=[DateTime]::UtcNow.AddSeconds(10); while (!(Test-Path (Join-Path $root 'ready-a')) -or !(Test-Path (Join-Path $root 'ready-b'))) {if ([DateTime]::UtcNow -gt $deadline) {throw 'Barrier timeout'}; Start-Sleep -Milliseconds 20}; $s.Apply()"
+                    processes.append(subprocess.Popen([str(PS), '-NoProfile', '-NonInteractive', '-Command', prefix + body], stdout=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=CREATE_NO_WINDOW))
                 try:
                     for process in processes:
                         process.communicate(timeout=20)
@@ -150,8 +191,8 @@ if ([VSCurrentFile.UserSettings]::Load($root).Resolve($null).Arguments -ne 'RETR
                     for process in processes:
                         if process.poll() is None:
                             process.kill(); process.wait()
-                settings(state, "$v=[VSCurrentFile.UserSettings]::Load($root).Resolve($null); if ($v.CStandard -ne 'c11' -or $v.Configuration -ne 'Release') {throw 'Cross-process update lost fields'}")
-                record('two real processes serialize read/modify/write without lost updates')
+                settings(state, "$d=[VSCurrentFile.UserSettings]::Load($root); $v=$d.Resolve((Join-Path $root 'workspace')); if ($v.CStandard -ne 'c11' -or $v.Configuration -ne 'Release' -or $d.Defaults.IncludeDirectories -ne '../a' -or $d.Defaults.PreprocessorDefinitions -ne 'MERGED=1' -or $v.IncludeDirectories -ne '' -or $v.PreprocessorDefinitions -ne 'LOCAL=2') {throw 'Cross-process update lost fields'}")
+                record('two real processes merge stale-session global and workspace compiler fields without lost updates')
 
                 state = temp / 'validation'
                 settings(state, r'''
@@ -169,8 +210,23 @@ if ($value.ResolveWorkingDirectory($source,$w) -ne $root) {throw 'Source directo
 $solution=Join-Path $root 'test.slnx'; [IO.File]::WriteAllText($solution,'')
 $value.WorkingDirectory.Kind='Workspace'
 if ($value.ResolveWorkingDirectory($source,$solution) -ne $root) {throw 'Solution directory resolution failed'}
+$value=[VSCurrentFile.SettingsValues]::Factory(); $value.IncludeDirectories='../missing relative directory'
+[VSCurrentFile.SettingsValues]::Validate($value,$true)
+foreach ($field in @('IncludeDirectories','PreprocessorDefinitions')) {
+    $invalid=[VSCurrentFile.SettingsValues]::Factory(); $invalid.$field='bad'+[char]0+'item'
+    $failed=$false
+    try {[VSCurrentFile.SettingsValues]::Validate($invalid,$false)} catch {
+        $actual=$_.Exception; while ($actual.InnerException) {$actual=$actual.InnerException}
+        if ($actual -isnot [VSCurrentFile.SettingsValidationException] -or $actual.Field -ne $field) {throw 'Incorrect compiler validation field'}
+        $failed=$true
+    }
+    if (!$failed) {throw 'Invalid compiler input accepted'}
+}
+$invalid=[VSCurrentFile.SettingsValues]::Factory(); $invalid.PreprocessorDefinitions='9BAD=1'
+$failed=$false; try {[VSCurrentFile.SettingsValues]::Validate($invalid,$false)} catch {$failed=$true}
+if (!$failed) {throw 'Invalid macro name accepted'}
 ''')
-                record('invalid directory retains draft; source, solution and standalone directory resolution')
+                record('working-directory resolution; compiler validation identifies fields and accepts unresolved relative includes in UI')
     except Exception:
         report.write_text(json.dumps({'success': False, 'passed': passed}, indent=2), encoding='utf-8')
         raise

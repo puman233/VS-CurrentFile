@@ -57,6 +57,12 @@ jobs:
         run: python tests/Test-Runtime.py
       - name: Configuration integration
         run: python tests/Test-Configuration.py
+      - name: Compiler options integration
+        run: python tests/Test-CompilerOptions.py
+      - name: Diagnostics and environment regression
+        run: python tests/Test-Diagnostics.py
+      - name: Headless options binding
+        run: python tests/Test-Options.py
       - name: Universal regression
         run: python tests/Test-Universal.py
       - name: Legacy regression
