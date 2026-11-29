@@ -2,7 +2,7 @@
 
 `CurrentFilePackage` 在 VS 的解决方案、文件夹或 C/C++ 文档上下文加载。设计模式、当前文件模式且活动文档为 `.c/.cpp` 时，拦截标准 F5/Ctrl+F5 命令；其他情形透传。模式按完整解决方案路径或 Open Folder 工作区路径保存在用户设置中。
 
-启动命令同步捕获 Document 对象、配置和运行方式，设置单实例构建忙状态。保存取消时阻止启动；Save As 后使用该 Document 的实际路径。构建期间换标签不重新查找活动文档。
+启动命令同步捕获 Document 对象、配置和运行方式，设置单实例构建忙状态。修改过的文档通过 RDT 查找捕获的文档数据，调用 `IVsPersistDocData.SaveDocData(VSSAVE_Save)` 保留原生保存提示；取消时阻止构建和启动，Save As 后使用该 Document 的实际路径。构建期间换标签不重新查找活动文档。
 
 扩展调用安装目录的 `VSCurrentFile.Build.exe build --source <绝对路径> --configuration Debug|Release --vs <VS根目录> --result <Requests中的结果路径>`。运行时使用系统 LocalApplicationData；测试可显式通过 `--state` 隔离状态目录。
 

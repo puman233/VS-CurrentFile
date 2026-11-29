@@ -167,8 +167,16 @@ namespace CLearn
                 await JoinableTaskFactory.SwitchToMainThreadAsync(); output.Activate();
                 if (!document.Saved)
                 {
-                    if (document.Save() == vsSaveStatus.vsSaveCancelled || !document.Saved) throw new OperationCanceledException("Save cancelled; nothing launched.");
-                    source = document.FullName; // Save As may give an untitled document its first disk path.
+                    // Use the editor save contract so read-only/Save As prompts remain
+                    // interactive; DTE automation saves can fail without offering Cancel.
+                    var persistence = new RunningDocumentTable(this).FindDocument(source) as IVsPersistDocData;
+                    if (persistence == null) throw new InvalidOperationException("The captured document cannot be saved.");
+                    string savedPath; int cancelled;
+                    int saved = persistence.SaveDocData(VSSAVEFLAGS.VSSAVE_Save, out savedPath, out cancelled);
+                    if (cancelled != 0) throw new OperationCanceledException("Save cancelled; nothing launched.");
+                    ErrorHandler.ThrowOnFailure(saved);
+                    if (!document.Saved) throw new OperationCanceledException("Save cancelled; nothing launched.");
+                    source = document.FullName; // Save As may change the captured document's path.
                 }
                 if (!File.Exists(source)) throw new InvalidOperationException("Save the active file before running it.");
                 string workingDirectory = settings.ResolveWorkingDirectory(source, workspace);
