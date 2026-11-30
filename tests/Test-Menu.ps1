@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 
 # Validate command identity and placements before checking the compiled resource.
-[xml]$table = Get-Content -LiteralPath (Join-Path $root 'extension/Commands.vsct') -Raw
+[xml]$table = Get-Content -LiteralPath (Join-Path $root 'extension/Commands.vsct') -Raw -Encoding UTF8
 $ns = New-Object Xml.XmlNamespaceManager($table.NameTable)
 $ns.AddNamespace('v', 'http://schemas.microsoft.com/VisualStudio/2005-10-18/CommandTable')
 $commands = @($table.SelectNodes('/v:CommandTable/v:Symbols/v:GuidSymbol', $ns) | Where-Object {
@@ -55,9 +55,9 @@ foreach ($expected in @(
     if ($expected.Toolbar -and @($parents | Where-Object { Has-Identity $_ 0x1031 }).Count -eq 0) { throw ('Command is missing from the toolbar: ' + $expected.Name) }
 }
 if ($table.SelectNodes('//v:KeyBinding', $ns).Count -ne 0) { throw 'Current File commands must not introduce keyboard bindings.' }
-$packageSource = Get-Content -LiteralPath (Join-Path $root 'extension/CurrentFilePackage.cs') -Raw
+$packageSource = Get-Content -LiteralPath (Join-Path $root 'extension/CurrentFilePackage.cs') -Raw -Encoding UTF8
 if ([regex]::Matches($packageSource, '\[ProvideMenuResource\(\s*"Menus\.ctmenu"\s*,\s*5\s*\)\]').Count -ne 1) { throw 'ProvideMenuResource must register Menus.ctmenu version 5.' }
-$pkgdef = Get-Content -LiteralPath (Join-Path $root 'extension/CLearn.CurrentFile.pkgdef') -Raw
+$pkgdef = Get-Content -LiteralPath (Join-Path $root 'extension/CLearn.CurrentFile.pkgdef') -Raw -Encoding UTF8
 $menuRegistration = '(?m)^"\{a36efc52-bacd-4bd5-adc2-68a95dd5e0aa\}"\s*=\s*",\s*Menus\.ctmenu,\s*5"\s*$'
 if ([regex]::Matches($pkgdef, $menuRegistration).Count -ne 1) { throw 'pkgdef must register Menus.ctmenu version 5.' }
 
