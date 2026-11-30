@@ -1,22 +1,22 @@
 name: 问题反馈
-description: 提交脱敏后的最小复现
+description: 描述具体问题和最小复现
 title: "[Bug] "
 body:
   - type: markdown
     attributes:
-      value: "请勿上传整个状态目录、个人路径、私有源码或密钥。安全漏洞请通过仓库 Security 私密报告。"
+      value: "请只提供可公开的最小示例。安全漏洞请通过仓库 Security 私密报告。"
   - type: input
     id: versions
     attributes:
-      label: 版本与环境
-      description: 扩展版本、Windows/VS/MSVC 版本，以及当前文件或原生模式；不填 VS 实例编号。
+      label: 软件版本与模式
+      description: 扩展版本、VS 主版本，以及当前文件或原生项目模式。
     validations:
       required: true
   - type: textarea
     id: reproduction
     attributes:
       label: 最小复现
-      description: 操作步骤及可公开的小段测试代码，使用相对路径。
+      description: 操作步骤及可公开的最小代码示例，使用相对路径。
     validations:
       required: true
   - type: textarea
@@ -28,5 +28,5 @@ body:
   - type: textarea
     id: diagnostics
     attributes:
-      label: 脱敏后的错误片段
-      description: 只提供定位问题所需的信息，不粘贴整个日志、settings.json 或用户目录。
+      label: 错误片段
+      description: 仅提供与问题有关且已脱敏的错误片段。
