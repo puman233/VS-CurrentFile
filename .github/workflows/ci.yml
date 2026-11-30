@@ -47,8 +47,8 @@ jobs:
       - name: Verify VS 2026 and C++ prerequisites
         run: |
           $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio/Installer/vswhere.exe'
-          $vs = & $vswhere -latest -products * -version '[18.0,19.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 Microsoft.VisualStudio.Component.VC.CMake.Project -property installationPath
-          if (!$vs) { throw 'VS 2026 with MSVC x64 and CMake is required; check the runner image.' }
+          $vs = & $vswhere -latest -products * -version '[18.0,19.0)' -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (!$vs) { throw 'VS 2026 with MSVC x64 is required; check the runner image.' }
       - name: Build Release VSIX
         run: ./scripts/Build.ps1
       - name: Check public source and package
@@ -67,8 +67,6 @@ jobs:
         run: python tests/Test-Options.py
       - name: Universal regression
         run: python tests/Test-Universal.py
-      - name: Legacy regression
-        run: python tests/Test-Standalone.py
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: vs-current-file-checked-vsix

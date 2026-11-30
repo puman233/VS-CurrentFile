@@ -50,8 +50,6 @@
 
 - [使用说明](docs/USAGE.md)：模式、设置、缓存、升级卸载与常见问题。
 - [构建说明](docs/BUILDING.md)：从源码构建。
-- [架构说明](docs/ARCHITECTURE.md)：组件与接口。
-- [贡献指南](CONTRIBUTING.md)
 - [变更记录](CHANGELOG.md) · [1.2.2 版本说明](docs/releases/v1.2.2.md)
 
 问题反馈请使用 [Issues](https://github.com/puman233/VS-CurrentFile/issues)，安全问题见[安全说明](SECURITY.md)。

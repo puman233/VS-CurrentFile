@@ -6,4 +6,4 @@
 - 扩展引用本机 Visual Studio SDK 程序集，项目引用设置为不复制；VS、MSVC 和 .NET Framework 由用户单独安装并遵守其许可。
 - GitHub Actions 与 Gitleaks 不随扩展分发，其源码和许可分别见 [Actions](https://github.com/actions) 与 [Gitleaks](https://github.com/gitleaks/gitleaks)。
 
-旧适配器来源见 [ORIGIN.json](docs/ORIGIN.json)。引入第三方代码时，核实许可并保留原有版权和许可文件。
+引入第三方代码时，核实许可并保留原有版权和许可文件。
