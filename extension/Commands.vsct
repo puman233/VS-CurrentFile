@@ -5,7 +5,7 @@
     <Menus>
       <Menu guid="guidCommands" id="Toolbar" type="Toolbar">
         <CommandFlag>DefaultDocked</CommandFlag>
-        <Strings><ButtonText>VS Current File</ButtonText><CommandName>VSCurrentFile.Toolbar</CommandName></Strings>
+        <Strings><ButtonText>VS Current File</ButtonText><CommandName>VS Current File</CommandName></Strings>
       </Menu>
     </Menus>
     <Groups>
