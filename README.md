@@ -1,8 +1,8 @@
 # VS Current File
 
-在 Visual Studio 2026 中，用 **F5** 调试、用 **Ctrl+F5** 运行当前 C/C++ 文件。适合每个文件都有独立 `main` 的控制台练习，无需为每道题配置启动项目。
+在 Visual Studio 2026 中，用 **F5** 调试、用 **Ctrl+F5** 运行当前 C/C++ 文件。适合每个文件都有独立 `main` 的控制台练习，无需为每道题配置启动项目。可从 [v1.2.2 Release](https://github.com/puman233/VS-CurrentFile/releases/tag/v1.2.2) 直接下载 VSIX 和 SHA-256 校验文件；核对下载后，关闭 VS 并双击 VSIX 安装。
 
-当前源码版本：**1.2.2**。项目处于早期维护阶段；目前没有正式 Release，使用前请完成本机构建和安装。功能验收方法见[测试说明](docs/VALIDATION.md)。
+当前版本：**1.2.2**。项目处于早期维护阶段。功能验收范围与方法见[测试说明](docs/VALIDATION.md)。
 
 ## 功能与边界
 
@@ -22,7 +22,7 @@
 
 常规使用不需要 Python、CMake 或 Ninja。从源码构建需要的 MSBuild、.NET Framework 开发引用程序集、完整命令及离线方法统一放在[构建说明](docs/BUILDING.md)。
 
-在克隆后的仓库根目录执行：
+需要从源码构建时，在克隆后的仓库根目录执行：
 
 ```powershell
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Build.ps1
@@ -30,7 +30,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Build.ps1
 
 脚本通过 `vswhere` 查找 VS 2026，首次构建从 NuGet 下载固定版本的微软官方 `Microsoft.VSSDK.BuildTools`。
 
-安装包生成在 `out/extension/CLearn.CurrentFile.vsix`。关闭目标 VS 实例后安装，再启动 VS。构建脚本只生成安装包，不执行安装。
+自行构建的安装包生成在 `out/extension/CLearn.CurrentFile.vsix`。关闭目标 VS 实例后安装，再启动 VS。构建脚本只生成安装包，不执行安装。
 
 显示名称为 **VS Current File**。内部 `CLearn` 名称及扩展身份用于兼容升级，请勿同时安装另一个拦截相同快捷键的旧版扩展。当前没有扩展市场下载入口。
 
