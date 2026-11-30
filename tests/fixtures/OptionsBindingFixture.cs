@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using VSCurrentFile;
 
@@ -60,6 +61,7 @@ internal static class OptionsBindingFixture
             DiagnosticProjection(extension.GetType("CLearn.CurrentFilePackage", true), Path.GetFullPath(args[2]));
             Run(Path.GetFullPath(args[2]));
             InvalidDrafts(Path.Combine(Path.GetFullPath(args[2]), "invalid-drafts"));
+            NativeKeyboardContract(Path.Combine(Path.GetFullPath(args[2]), "keyboard-contract"));
             Console.WriteLine("PASS: " + assertions + " OptionsControl binding and diagnostic projection assertions; no VS instance or visible form.");
             return 0;
         }
@@ -93,6 +95,41 @@ internal static class OptionsBindingFixture
         } });
         Assert((string)Property(fileless, "Document") == "" && (int)Property(fileless, "Line") == -1 && (int)Property(fileless, "Column") == -1, "Fileless errors project without a synthetic source location");
         Assert((string)Property(fileless, "Text") == "LNK1561: entry point must be defined", "Fileless error code and message remain visible");
+    }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeMessage {
+        public IntPtr Window; public uint Message; public UIntPtr WParam; public IntPtr LParam;
+        public uint Time; public int X, Y; public uint Private;
+    }
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    private static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr wParam, IntPtr lParam);
+    private static long NativeDialogCode(TextBox editor, Keys key)
+    {
+        // Query this process's hidden HWND only; no key or character input is dispatched.
+        var message = new NativeMessage { Window = editor.Handle, Message = 0x0100, WParam = new UIntPtr((uint)key), LParam = new IntPtr(1) };
+        IntPtr pointer = Marshal.AllocHGlobal(Marshal.SizeOf(typeof(NativeMessage)));
+        try {
+            Marshal.StructureToPtr(message, pointer, false);
+            return SendMessage(editor.Handle, 0x0087, new IntPtr((int)key), pointer).ToInt64();
+        }
+        finally { Marshal.FreeHGlobal(pointer); }
+    }
+    private static void NativeKeyboardContract(string root)
+    {
+        using (var control = Create(delegate { return new SettingsSession(root, null); })) {
+            control.Visible = false;
+            foreach (string field in new[] { "IncludeDirectories", "PreprocessorDefinitions" }) {
+                TextBox editor = Editor(control, field);
+                Assert((NativeDialogCode(editor, Keys.Return) & 0x0004) != 0, field + " must request Return from a native dialog host");
+                Assert((NativeDialogCode(editor, Keys.Tab) & 0x0006) == 0, field + " must keep Tab available to dialog navigation");
+                Assert((NativeDialogCode(editor, Keys.Escape) & 0x0004) == 0, field + " must keep Escape available to the dialog host");
+            }
+            TextBox arguments = Editor(control, "Arguments");
+            Assert((NativeDialogCode(arguments, Keys.Return) & 0x0004) == 0, "Single-line arguments must retain the host's default Return action");
+            Assert((NativeDialogCode(arguments, Keys.Tab) & 0x0006) == 0, "Single-line arguments must retain Tab navigation");
+            Assert((NativeDialogCode(arguments, Keys.Escape) & 0x0004) == 0, "Single-line arguments must retain Escape handling");
+            Assert(!Directory.Exists(root), "Native keyboard queries do not open a settings session or save state");
+        }
     }
     private static void InvalidDrafts(string root)
     {
