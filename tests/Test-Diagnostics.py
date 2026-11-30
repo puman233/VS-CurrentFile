@@ -208,7 +208,7 @@ foreach ($item in $items) { $parsed.Add([VSCurrentFile.DiagnosticParser]::Parse(
                     data = json.loads(response.stdout.decode('utf-8-sig'))
                     assert (response.returncode == 0) is expected and data['success'] is expected
                     assert data == json.loads(result_path.read_text(encoding='utf-8-sig'))
-                    assert data['version'] == '1.2.1' and data['checks']
+                    assert data['version'] == '1.2.2' and data['checks']
                     assert not (state / 'Cache').exists() and not (state / 'settings.json').exists()
                     if expected:
                         assert data['compilerVersion'] and all(c['success'] for c in data['checks'])
