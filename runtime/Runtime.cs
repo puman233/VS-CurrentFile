@@ -13,7 +13,7 @@ namespace VSCurrentFile
 {
     public static class Store
     {
-        public const string Version = "1.2.2";
+        public const string Version = "1.3.0";
         public static string DefaultRoot
         {
             get

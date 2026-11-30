@@ -58,14 +58,60 @@ internal static class OptionsBindingFixture
             AppDomain.CurrentDomain.AssemblyResolve += Resolve;
             var extension = Assembly.LoadFrom(args[1]);
             controlType = extension.GetType("CLearn.OptionsControl", true);
-            DiagnosticProjection(extension.GetType("CLearn.CurrentFilePackage", true), Path.GetFullPath(args[2]));
+            var packageType = extension.GetType("CLearn.CurrentFilePackage", true);
+            MenuRegistration(packageType);
+            CurrentFileEligibility(packageType, Path.GetFullPath(args[2]));
+            DiagnosticProjection(packageType, Path.GetFullPath(args[2]));
             Run(Path.GetFullPath(args[2]));
             InvalidDrafts(Path.Combine(Path.GetFullPath(args[2]), "invalid-drafts"));
             NativeKeyboardContract(Path.Combine(Path.GetFullPath(args[2]), "keyboard-contract"));
-            Console.WriteLine("PASS: " + assertions + " OptionsControl binding and diagnostic projection assertions; no VS instance or visible form.");
+            Console.WriteLine("PASS: " + assertions + " OptionsControl binding, command eligibility, menu registration and diagnostic projection assertions; no VS instance or visible form.");
             return 0;
         }
         catch (Exception ex) { Console.Error.WriteLine(ex); return 1; }
+    }
+    private static void MenuRegistration(Type packageType)
+    {
+        // Read the compiled registration metadata without constructing the package or attribute.
+        var registrations = packageType.GetCustomAttributesData().Where(attribute =>
+            attribute.AttributeType.FullName == "Microsoft.VisualStudio.Shell.ProvideMenuResourceAttribute").ToArray();
+        Assert(registrations.Length == 1, "The compiled package has one menu resource registration");
+        var arguments = registrations[0].ConstructorArguments;
+        Assert(arguments.Count == 2 && (string)arguments[0].Value == "Menus.ctmenu" && Convert.ToInt32(arguments[1].Value) == 5,
+            "The compiled package registers Menus.ctmenu version 5");
+    }
+    private static void CurrentFileEligibility(Type packageType, string root)
+    {
+        // Exercise the product predicate directly; no package, DTE object or VS service is created.
+        var canStart = packageType.GetMethod("CanStartCurrentFile", BindingFlags.Static | BindingFlags.NonPublic,
+            null, new[] { typeof(string), typeof(bool), typeof(bool), typeof(bool) }, null);
+        Assert(canStart != null && canStart.IsAssembly && canStart.ReturnType == typeof(bool),
+            "The internal command eligibility predicate is available without VS services");
+        foreach (string source in new[] { null, "", "   ", "source", "source.h", "source.txt", "source.cs", "source.cc", "source.cxx", "source.cpp.txt" }) {
+            Assert(!(bool)canStart.Invoke(null, new object[] { source, true, false, false }),
+                "No document or an unsupported source must disable current-file commands");
+        }
+        var states = new[] {
+            new { Design = true, Busy = false, Disposed = false, Expected = true },
+            new { Design = true, Busy = true, Disposed = false, Expected = false },
+            new { Design = true, Busy = false, Disposed = true, Expected = false },
+            new { Design = true, Busy = true, Disposed = true, Expected = false },
+            new { Design = false, Busy = false, Disposed = false, Expected = false },
+            new { Design = false, Busy = true, Disposed = false, Expected = false },
+            new { Design = false, Busy = false, Disposed = true, Expected = false },
+            new { Design = false, Busy = true, Disposed = true, Expected = false }
+        };
+        foreach (string name in new[] { "source.c", "source.cpp", "SOURCE.C", "SOURCE.CPP", "空 格.c", "空 格.CPP" }) {
+            foreach (var state in states) {
+                bool actual = (bool)canStart.Invoke(null, new object[] { Path.Combine(root, name), state.Design, state.Busy, state.Disposed });
+                Assert(actual == state.Expected, "Current-file command eligibility must respect extension, design mode, busy and disposed state");
+            }
+        }
+        // Both debugger Run and Break states are represented by isDesignMode=false in this contract.
+        foreach (string debuggerState in new[] { "Run", "Break" }) {
+            Assert(!(bool)canStart.Invoke(null, new object[] { Path.Combine(root, "source.cpp"), false, false, false }),
+                "Debugger " + debuggerState + " state must disable current-file commands");
+        }
     }
     private static object Property(object owner, string name) { return owner.GetType().GetProperty(name).GetValue(owner, null); }
     private static void DiagnosticProjection(Type packageType, string root)
