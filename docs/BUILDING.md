@@ -30,8 +30,6 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Build.ps1 -Build
 
 已有完整工具缓存时会复用缓存。不要将工具包、解压缓存或构建产物提交到 Git。
 
-## 其他构建说明
-
-`VS-CurrentFile.slnx` 可用于浏览源码。`scripts/Build-Debug.ps1` 生成独立的 `out/debug/` 调试产物，不能代替公开 Release 安装包。
+## 常见构建问题
 
 找不到 VS 时确认主版本为 18；缺少引用程序集时安装 .NET Framework 4.8 开发引用程序集。工具缓存不完整时仅处理报错指出的缓存项，不清空源码或用户状态。路径过深时使用较短的仓库目录。

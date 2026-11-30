@@ -17,6 +17,46 @@ ROOT = Path(__file__).resolve().parents[1]
 REPORT = ROOT / 'out/repository-checks/results.json'
 MACHINE_PATH = re.compile(r'(?<![A-Za-z0-9_])[A-Za-z]:[\\/]|/(?:Users|home)/[^/\s]+/')
 LINK = re.compile(r'!?\[[^\]\n]*\]\(([^\s)]+)(?:\s+"[^"]*")?\)')
+PUBLIC_SOURCES = frozenset({
+    '.github/workflows/ci.yml',
+    '.gitignore',
+    'CHANGELOG.md',
+    'LICENSE',
+    'README.md',
+    'SECURITY.md',
+    'THIRD_PARTY_NOTICES.md',
+    'docs/BUILDING.md',
+    'docs/USAGE.md',
+    'docs/releases/v1.2.2.md',
+    'extension/CLearn.CurrentFile.csproj',
+    'extension/CLearn.CurrentFile.pkgdef',
+    'extension/Commands.vsct',
+    'extension/CurrentFileOptions.cs',
+    'extension/CurrentFilePackage.cs',
+    'extension/Package-Extension.proj',
+    'extension/source.extension.vsixmanifest',
+    'runtime/CompilerOptions.cs',
+    'runtime/ConsoleUtf8.c',
+    'runtime/DiagnosticBuffer.cs',
+    'runtime/Diagnostics.cs',
+    'runtime/Program.cs',
+    'runtime/Runtime.cs',
+    'runtime/Settings.cs',
+    'runtime/Toolchain.cs',
+    'runtime/VSCurrentFile.Build.csproj',
+    'scripts/Build.ps1',
+    'tests/Test-CompilerOptions.py',
+    'tests/Test-Configuration.py',
+    'tests/Test-DiagnosticVolume.py',
+    'tests/Test-Diagnostics.py',
+    'tests/Test-Menu.ps1',
+    'tests/Test-Options.py',
+    'tests/Test-Repository.py',
+    'tests/Test-Runtime.py',
+    'tests/Test-Universal.py',
+    'tests/fixtures/OptionsBindingFixture.cs',
+})
+
 PAYLOAD = {
     'extension.vsixmanifest', 'CLearn.CurrentFile.dll', 'CLearn.CurrentFile.pkgdef',
     'VSCurrentFile.Build.exe', 'ConsoleUtf8.c', 'LICENSE', 'THIRD_PARTY_NOTICES.md',
@@ -79,6 +119,12 @@ def main():
         names = source_files()
         if not names:
             fail('No Git source files found')
+        unexpected = set(names) - PUBLIC_SOURCES
+        missing = PUBLIC_SOURCES - set(names)
+        if unexpected:
+            fail(f'Public source allowlist rejects {len(unexpected)} unreviewed file(s)')
+        if missing:
+            fail(f'Public source allowlist is missing {len(missing)} required file(s)')
         selected_ignored = subprocess.run(
             ['git', 'check-ignore', '--no-index', '-z', '--stdin'], cwd=ROOT,
             input=('\0'.join(names) + '\0').encode('utf-8'), stdout=subprocess.PIPE, creationflags=CREATE_NO_WINDOW)
@@ -115,17 +161,51 @@ def main():
                         fail(f'Broken or external local link: {name}')
         passed.append(f'Scanned {len(names)} publishable files and Markdown file links')
 
-        origin = json.loads((ROOT / 'docs/ORIGIN.json').read_text(encoding='utf-8'))
-        if 'sourceWorkspace' in origin:
-            fail('Origin metadata still contains the personal workspace field')
-        required = ['LICENSE', 'README.md', 'CONTRIBUTING.md', 'SECURITY.md',
-                    'THIRD_PARTY_NOTICES.md', '.github/workflows/ci.yml']
-        for name in required:
-            if name not in names:
-                fail(f'Missing repository policy: {name}')
-        probes = ['out/probe.json', '.vs/probe', 'nested/bin/probe', '.env', '.env.local',
-                  '.aws/credentials', '.ssh/id_rsa', 'Backups/probe.json', 'settings.json',
-                  'launch-events.jsonl', 'probe.pfx', 'probe.log', '.env.example']
+        probes = [
+            'out/probe.json',
+            '.vs/probe',
+            'nested/bin/probe',
+            '.env',
+            '.env.local',
+            '.aws/credentials',
+            '.ssh/id_rsa',
+            'Backups/probe.json',
+            'settings.json',
+            'launch-events.jsonl',
+            'probe.pfx',
+            'probe.log',
+            '.agents/probe',
+            '.currentfile-maintenance/probe.json',
+            'CMakeUserPresets.json',
+            'launch.vs.json',
+            'tasks.vs.json',
+            '.gitattributes',
+            '.github/ISSUE_TEMPLATE/bug_report.yml',
+            '.github/ISSUE_TEMPLATE/config.yml',
+            '.github/ISSUE_TEMPLATE/feature_request.yml',
+            '.github/PULL_REQUEST_TEMPLATE.md',
+            'AGENTS.md',
+            'CONTRIBUTING.md',
+            'ROADMAP.md',
+            'VS-CurrentFile.slnx',
+            'docs/ARCHITECTURE.md',
+            'docs/MAINTAINING.md',
+            'docs/ORIGIN.json',
+            'docs/releases/TEMPLATE.md',
+            'extension/Build-Extension.ps1',
+            'legacy/workspace/CMakeLists.txt',
+            'legacy/workspace/CMakePresets.json',
+            'legacy/workspace/clearn.current-file.json',
+            'legacy/workspace/cmake/ExerciseExceptions.cmake',
+            'legacy/workspace/tools/Build-CurrentExercise.ps1',
+            'legacy/workspace/tools/CompilerLauncher.cs',
+            'legacy/workspace/tools/ConsoleUtf8.c',
+            'legacy/workspace/tools/Update-Launch.ps1',
+            'scripts/Build-Debug.ps1',
+            'scripts/Start-GuiTest.ps1',
+            'tests/Test-Standalone.py',
+            '.env.example',
+        ]
         ignored = subprocess.run(['git', 'check-ignore', '--no-index', '-z', '--stdin'], cwd=ROOT,
                                  input=('\0'.join(probes) + '\0').encode('utf-8'),
                                  stdout=subprocess.PIPE, check=False, creationflags=CREATE_NO_WINDOW)
