@@ -5,6 +5,8 @@ using System.Globalization;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using Microsoft.Win32;
+using Microsoft.VisualStudio.CommandBars;
 using System.Runtime.InteropServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -25,7 +27,7 @@ namespace CLearn
 {
     [Guid(PackageId)]
     [PackageRegistration(UseManagedResourcesOnly = true, AllowsBackgroundLoading = true)]
-    [ProvideMenuResource("Menus.ctmenu", 4)]
+    [ProvideMenuResource("Menus.ctmenu", 5)]
     [ProvideOptionPage(typeof(CurrentFileOptions), "VS Current File", "General", 0, 0, true)]
     public sealed class CurrentFilePackage : AsyncPackage, IOleCommandTarget
     {
@@ -37,7 +39,8 @@ namespace CLearn
         private OleMenuCommandService menus;
         private ErrorListProvider errors;
         private uint cookie;
-        private bool busy, doctorBusy, disposed;
+        private bool busy, doctorBusy, disposed, toolbarAttempted;
+        private DTEEvents startupEvents;
         private readonly string root = Store.DefaultRoot;
         private string Helper => Path.Combine(Path.GetDirectoryName(GetType().Assembly.Location), "VSCurrentFile.Build.exe");
         internal static CurrentFilePackage Instance { get; private set; }
@@ -71,12 +74,71 @@ namespace CLearn
             }, new CommandID(Commands, 0x0102));
             doctor.BeforeQueryStatus += (s, e) => doctor.Enabled = !doctorBusy;
             menu.AddCommand(doctor);
+            AddLaunchCommand(menu, 0x0110, true);
+            AddLaunchCommand(menu, 0x0111, false);
+            InitializeToolbar();
             // Preserve existing launch bindings. Only copy a legacy restore backup when one is discovered.
             TryCopyLegacyBackup(dte.ActiveDocument?.FullName);
             _ = JoinableTaskFactory.RunAsync(() => SweepAsync(false));
             Write("VS Current File " + Store.Version + " loaded. F5: debug active .c/.cpp; Ctrl+F5: run. Tools menu switches project mode.\n");
         }
 
+        private void AddLaunchCommand(OleMenuCommandService menu, int id, bool debug)
+        {
+            var command = new OleMenuCommand((s, e) => StartCurrentFile(debug), new CommandID(Commands, id));
+            command.BeforeQueryStatus += (s, e) => command.Enabled = CanLaunchCurrentFile();
+            menu.AddCommand(command);
+        }
+        private void InitializeToolbar()
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            try
+            {
+                using (var registry = UserRegistryRoot)
+                using (var state = registry.OpenSubKey(@"VSCurrentFile\UI"))
+                    if (Equals(state?.GetValue("ToolbarInitializedV1"), 1)) return;
+                var shell = (IVsShell)GetService(typeof(SVsShell));
+                object initializing;
+                if (shell != null && ErrorHandler.Succeeded(shell.GetProperty((int)__VSSPROPID.VSSPROPID_Zombie, out initializing)) && Equals(initializing, true))
+                {
+                    startupEvents = dte.Events.DTEEvents;
+                    startupEvents.OnStartupComplete += OnStartupComplete;
+                    return;
+                }
+                ShowToolbarOnce();
+            }
+            catch (Exception ex) { Write("[Toolbar] Open View > Toolbars > VS Current File to show the toolbar. " + ex.Message + "\n"); }
+        }
+        private void OnStartupComplete()
+        {
+            StopWaitingForToolbar();
+            ShowToolbarOnce();
+        }
+        private void StopWaitingForToolbar()
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            if (startupEvents == null) return;
+            startupEvents.OnStartupComplete -= OnStartupComplete;
+            startupEvents = null;
+        }
+        private void ShowToolbarOnce()
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            if (disposed || toolbarAttempted) return;
+            toolbarAttempted = true;
+            try
+            {
+                using (var registry = UserRegistryRoot)
+                using (var state = registry.CreateSubKey(@"VSCurrentFile\UI"))
+                {
+                    if (Equals(state.GetValue("ToolbarInitializedV1"), 1)) return;
+                    var bars = (CommandBars)dte.CommandBars;
+                    bars["VS Current File"].Visible = true;
+                    state.SetValue("ToolbarInitializedV1", 1, RegistryValueKind.DWord);
+                }
+            }
+            catch (Exception ex) { Write("[Toolbar] Open View > Toolbars > VS Current File to show the toolbar. " + ex.Message + "\n"); }
+        }
         internal void ToggleMode()
         {
             ThreadHelper.ThrowIfNotOnUIThread();
@@ -135,15 +197,34 @@ namespace CLearn
         }
         private static bool NativeFile(Document doc)
         {
-            if (doc == null) return false;
-            string ext = Path.GetExtension(doc.FullName);
-            return ext.Equals(".c", StringComparison.OrdinalIgnoreCase) || ext.Equals(".cpp", StringComparison.OrdinalIgnoreCase);
+            return doc != null && CanStartCurrentFile(doc.FullName, true, false, false);
+        }
+        internal static bool CanStartCurrentFile(string source, bool isDesignMode, bool isBusy, bool isDisposed)
+        {
+            if (isDisposed || isBusy || !isDesignMode || string.IsNullOrWhiteSpace(source)) return false;
+            string extension = Path.GetExtension(source);
+            return extension.Equals(".c", StringComparison.OrdinalIgnoreCase) || extension.Equals(".cpp", StringComparison.OrdinalIgnoreCase);
+        }
+        private bool CanLaunchCurrentFile()
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            if (disposed || busy) return false;
+            try { return CanStartCurrentFile(dte?.ActiveDocument?.FullName, dte != null && dte.Debugger.CurrentMode == dbgDebugMode.dbgDesignMode, busy, disposed); }
+            catch { return false; }
+        }
+        private void RefreshCommandState()
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            if (disposed) return;
+            try { ((IVsUIShell)GetService(typeof(SVsUIShell)))?.UpdateCommandUI(0); }
+            catch (COMException) { }
+            catch (InvalidOperationException) { }
         }
         private bool Handles(ref Guid group, uint id)
         {
             ThreadHelper.ThrowIfNotOnUIThread();
-            if (disposed || group != VSConstants.GUID_VSStandardCommandSet97 || !IsStart(id) || dte.Debugger.CurrentMode != dbgDebugMode.dbgDesignMode) return false;
-            try { return NativeFile(dte.ActiveDocument) && LoadSettings().CurrentFile(Workspace()); }
+            if (disposed || dte == null || group != VSConstants.GUID_VSStandardCommandSet97 || !IsStart(id)) return false;
+            try { return dte.Debugger.CurrentMode == dbgDebugMode.dbgDesignMode && NativeFile(dte.ActiveDocument) && LoadSettings().CurrentFile(Workspace()); }
             catch (Exception ex) { Write("[Settings] " + ex.Message + "\n"); return false; }
         }
         private static bool IsStart(uint id) => id == (uint)VSConstants.VSStd97CmdID.Start || id == (uint)VSConstants.VSStd97CmdID.StartNoDebug;
@@ -152,7 +233,7 @@ namespace CLearn
             ThreadHelper.ThrowIfNotOnUIThread();
             if (group == Commands && menus != null) return ((IOleCommandTarget)menus).QueryStatus(ref group, count, commands, text);
             if (count == 0 || !Handles(ref group, commands[0].cmdID)) return (int)Microsoft.VisualStudio.OLE.Interop.Constants.OLECMDERR_E_NOTSUPPORTED;
-            for (int i = 0; i < count; i++) if (IsStart(commands[i].cmdID)) commands[i].cmdf = (uint)(OLECMDF.OLECMDF_SUPPORTED | OLECMDF.OLECMDF_ENABLED);
+            for (int i = 0; i < count; i++) if (IsStart(commands[i].cmdID)) commands[i].cmdf = (uint)OLECMDF.OLECMDF_SUPPORTED | (busy ? 0u : (uint)OLECMDF.OLECMDF_ENABLED);
             return VSConstants.S_OK;
         }
         public int Exec(ref Guid group, uint id, uint options, IntPtr input, IntPtr result)
@@ -160,19 +241,26 @@ namespace CLearn
             ThreadHelper.ThrowIfNotOnUIThread();
             if (group == Commands && menus != null) return ((IOleCommandTarget)menus).Exec(ref group, id, options, input, result);
             if (!Handles(ref group, id)) return (int)Microsoft.VisualStudio.OLE.Interop.Constants.OLECMDERR_E_NOTSUPPORTED;
-            if (busy) { Write("Build already in progress; repeated launch ignored.\n"); return VSConstants.S_OK; }
-            Document document = dte.ActiveDocument;
-            // Capture before any await; switching tabs cannot change this request.
-            string source = document.FullName;
+            StartCurrentFile(id == (uint)VSConstants.VSStd97CmdID.Start);
+            return VSConstants.S_OK;
+        }
+        private void StartCurrentFile(bool debug)
+        {
+            ThreadHelper.ThrowIfNotOnUIThread();
+            if (disposed || busy) return;
             try
             {
+                Document document = dte?.ActiveDocument;
+                string source = document?.FullName;
+                if (!CanStartCurrentFile(source, dte != null && dte.Debugger.CurrentMode == dbgDebugMode.dbgDesignMode, busy, disposed)) return;
+                // Capture the document, workspace and resolved settings before any await.
                 string workspace = Workspace();
                 var settings = LoadSettings().Resolve(workspace);
                 busy = true;
-                JoinableTaskFactory.RunAsync(() => BuildAndLaunchAsync(source, document, id == (uint)VSConstants.VSStd97CmdID.Start, settings, workspace));
+                RefreshCommandState();
+                _ = JoinableTaskFactory.RunAsync(() => BuildAndLaunchAsync(source, document, debug, settings, workspace));
             }
-            catch (Exception ex) { Write("[Settings] " + ex.Message + "\n"); }
-            return VSConstants.S_OK;
+            catch (Exception ex) { busy = false; RefreshCommandState(); Write("[VS Current File] " + ex.Message + "\n"); }
         }
         private void Write(string text) => output?.OutputStringThreadSafe(text);
         private async Task BuildAndLaunchAsync(string source, Document document, bool debug, SettingsValues settings, string workspace)
@@ -242,7 +330,7 @@ namespace CLearn
                 await JoinableTaskFactory.SwitchToMainThreadAsync(); Write("[VS Current File] " + ex.Message + "\n");
                 Store.Audit(root, new { phase = "blocked", source, debug, message = ex.Message, utc = DateTime.UtcNow });
             }
-            finally { await JoinableTaskFactory.SwitchToMainThreadAsync(); busy = false; }
+            finally { await JoinableTaskFactory.SwitchToMainThreadAsync(); busy = false; if (!disposed) RefreshCommandState(); }
         }
         private static string Milliseconds(double value) => value.ToString("0.0", CultureInfo.InvariantCulture);
         internal static ErrorTask CreateDiagnosticTask(BuildDiagnostic diagnostic)
@@ -345,6 +433,7 @@ namespace CLearn
         protected override void Dispose(bool disposing)
         {
             disposed = true; if (Instance == this) Instance = null;
+            if (disposing && ThreadHelper.CheckAccess()) StopWaitingForToolbar();
             if (disposing) { errors?.Dispose(); errors = null; }
             if (disposing && cookie != 0 && ThreadHelper.CheckAccess()) router?.UnregisterPriorityCommandTarget(cookie);
             base.Dispose(disposing);

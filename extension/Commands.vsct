@@ -2,15 +2,40 @@
 <CommandTable xmlns="http://schemas.microsoft.com/VisualStudio/2005-10-18/CommandTable">
   <Extern href="stdidcmd.h" /><Extern href="vsshlids.h" />
   <Commands package="guidPackage">
-    <Groups><Group guid="guidCommands" id="ToolsGroup" priority="0x0600"><Parent guid="guidSHLMainMenu" id="IDM_VS_MENU_TOOLS" /></Group></Groups>
+    <Menus>
+      <Menu guid="guidCommands" id="Toolbar" type="Toolbar">
+        <CommandFlag>DefaultDocked</CommandFlag>
+        <Strings><ButtonText>VS Current File</ButtonText><CommandName>VSCurrentFile.Toolbar</CommandName></Strings>
+      </Menu>
+    </Menus>
+    <Groups>
+      <Group guid="guidCommands" id="ToolsGroup" priority="0x0600"><Parent guid="guidSHLMainMenu" id="IDM_VS_MENU_TOOLS" /></Group>
+      <Group guid="guidCommands" id="ToolbarGroup" priority="0x0100"><Parent guid="guidCommands" id="Toolbar" /></Group>
+    </Groups>
     <Buttons>
       <Button guid="guidCommands" id="ToggleMode" priority="0x0100" type="Button"><Parent guid="guidCommands" id="ToolsGroup" /><CommandFlag>TextChanges</CommandFlag><Strings><ButtonText>VS Current File: 切换当前文件/原生项目模式</ButtonText><CommandName>VSCurrentFile.ToggleMode</CommandName></Strings></Button>
       <Button guid="guidCommands" id="Settings" priority="0x0101" type="Button"><Parent guid="guidCommands" id="ToolsGroup" /><Strings><ButtonText>VS Current File 设置...</ButtonText><CommandName>VSCurrentFile.Settings</CommandName></Strings></Button>
       <Button guid="guidCommands" id="Doctor" priority="0x0102" type="Button"><Parent guid="guidCommands" id="ToolsGroup" /><Strings><ButtonText>VS Current File 环境检查…</ButtonText><CommandName>VSCurrentFile.Doctor</CommandName></Strings></Button>
+      <Button guid="guidCommands" id="DebugCurrentFile" priority="0x0100" type="Button">
+        <Parent guid="guidCommands" id="ToolbarGroup" /><CommandFlag>TextOnly</CommandFlag>
+        <Strings><ButtonText>调试当前文件</ButtonText><CommandName>VSCurrentFile.DebugCurrentFile</CommandName><ToolTipText>编译并调试活动的 C/C++ 文件，使用 VS Current File 设置。</ToolTipText></Strings>
+      </Button>
+      <Button guid="guidCommands" id="RunCurrentFile" priority="0x0101" type="Button">
+        <Parent guid="guidCommands" id="ToolbarGroup" /><CommandFlag>TextOnly</CommandFlag>
+        <Strings><ButtonText>运行当前文件</ButtonText><CommandName>VSCurrentFile.RunCurrentFile</CommandName><ToolTipText>编译并运行活动的 C/C++ 文件，不附加调试器。</ToolTipText></Strings>
+      </Button>
     </Buttons>
   </Commands>
+  <CommandPlacements>
+    <CommandPlacement guid="guidCommands" id="DebugCurrentFile" priority="0x0110"><Parent guid="guidCommands" id="ToolsGroup" /></CommandPlacement>
+    <CommandPlacement guid="guidCommands" id="RunCurrentFile" priority="0x0111"><Parent guid="guidCommands" id="ToolsGroup" /></CommandPlacement>
+  </CommandPlacements>
   <Symbols>
     <GuidSymbol name="guidPackage" value="{a36efc52-bacd-4bd5-adc2-68a95dd5e0aa}" />
-    <GuidSymbol name="guidCommands" value="{d9487cc5-8f34-4b13-af4e-4d17fdf9c981}"><IDSymbol name="ToolsGroup" value="0x1020" /><IDSymbol name="ToggleMode" value="0x0100" /><IDSymbol name="Settings" value="0x0101" /><IDSymbol name="Doctor" value="0x0102" /></GuidSymbol>
+    <GuidSymbol name="guidCommands" value="{d9487cc5-8f34-4b13-af4e-4d17fdf9c981}">
+      <IDSymbol name="ToolsGroup" value="0x1020" /><IDSymbol name="Toolbar" value="0x1030" /><IDSymbol name="ToolbarGroup" value="0x1031" />
+      <IDSymbol name="ToggleMode" value="0x0100" /><IDSymbol name="Settings" value="0x0101" /><IDSymbol name="Doctor" value="0x0102" />
+      <IDSymbol name="DebugCurrentFile" value="0x0110" /><IDSymbol name="RunCurrentFile" value="0x0111" />
+    </GuidSymbol>
   </Symbols>
 </CommandTable>

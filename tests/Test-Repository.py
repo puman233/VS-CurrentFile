@@ -28,6 +28,7 @@ PUBLIC_SOURCES = frozenset({
     'docs/BUILDING.md',
     'docs/USAGE.md',
     'docs/releases/v1.2.2.md',
+    'docs/releases/v1.3.0.md',
     'extension/CLearn.CurrentFile.csproj',
     'extension/CLearn.CurrentFile.pkgdef',
     'extension/Commands.vsct',

@@ -1,4 +1,4 @@
-"""Exercise real OptionsControl bindings and ErrorTask projection without a visible window or VS instance."""
+"""Exercise real OptionsControl bindings, command eligibility and ErrorTask projection without a visible window or VS instance."""
 from pathlib import Path
 import json
 import os
@@ -14,7 +14,7 @@ OUT = ROOT / 'out/options-tests'
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     report = OUT / 'results.json'
-    report.write_text(json.dumps({'success': False, 'scope': 'nonvisual binding and diagnostic projection'}), encoding='utf-8')
+    report.write_text(json.dumps({'success': False, 'scope': 'nonvisual binding, command eligibility, menu registration and diagnostic projection'}), encoding='utf-8')
     vswhere = Path(os.environ['ProgramFiles(x86)']) / 'Microsoft Visual Studio/Installer/vswhere.exe'
     vs = Path(subprocess.check_output([str(vswhere), '-latest', '-products', '*', '-version', '[18.0,19.0)',
                                        '-property', 'installationPath'], encoding='utf-8', creationflags=CREATE_NO_WINDOW).strip())
@@ -37,7 +37,7 @@ def main():
                                 capture_output=True, text=True, timeout=60, creationflags=CREATE_NO_WINDOW)
         assert result.returncode == 0, result.stdout + result.stderr
         print(result.stdout.strip(), flush=True)
-    report.write_text(json.dumps({'success': True, 'scope': 'nonvisual binding and diagnostic projection',
+    report.write_text(json.dumps({'success': True, 'scope': 'nonvisual binding, command eligibility, menu registration and diagnostic projection',
                                   'visualOrClickAcceptance': False}, indent=2) + '\n', encoding='utf-8')
 
 

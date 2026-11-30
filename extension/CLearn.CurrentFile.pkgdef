@@ -20,7 +20,7 @@
 "NativeSource"="ActiveEditorContentType:C/C++"
 
 [$RootKey$\Menus]
-"{a36efc52-bacd-4bd5-adc2-68a95dd5e0aa}"=", Menus.ctmenu, 3"
+"{a36efc52-bacd-4bd5-adc2-68a95dd5e0aa}"=", Menus.ctmenu, 5"
 
 [$RootKey$\ToolsOptionsPages\VS Current File]
 @="VS Current File"

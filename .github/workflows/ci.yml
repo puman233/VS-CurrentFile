@@ -51,6 +51,8 @@ jobs:
           if (!$vs) { throw 'VS 2026 with MSVC x64 is required; check the runner image.' }
       - name: Build Release VSIX
         run: ./scripts/Build.ps1
+      - name: Check toolbar and menu registration
+        run: ./tests/Test-Menu.ps1 -AssemblyPath ./out/extension/CLearn.CurrentFile.dll
       - name: Check public source and package
         run: python tests/Test-Repository.py --package
       - name: Settings and cleanup regression

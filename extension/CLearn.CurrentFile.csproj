@@ -27,6 +27,7 @@
     <Reference Include="System.Core" /><Reference Include="System.Drawing" /><Reference Include="System.Windows.Forms" />
     <Reference Include="System.Web.Extensions" />
     <Reference Include="System.Runtime"><HintPath>$(MSBuildProgramFiles32)\Reference Assemblies\Microsoft\Framework\.NETFramework\v4.8\Facades\System.Runtime.dll</HintPath></Reference>
+    <Reference Include="Microsoft.VisualStudio.CommandBars"><HintPath>$(PublicAssemblies)\Microsoft.VisualStudio.CommandBars.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="EnvDTE"><HintPath>$(PublicAssemblies)\envdte.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="Microsoft.VisualStudio.Interop"><HintPath>$(PublicAssemblies)\Microsoft.VisualStudio.Interop.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="Microsoft.VisualStudio.Shell.15.0"><HintPath>$(PublicAssemblies)\Microsoft.VisualStudio.Shell.15.0.dll</HintPath><Private>false</Private></Reference>
