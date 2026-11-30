@@ -61,7 +61,24 @@ namespace CLearn
             var result = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Width = 300 };
             result.Items.AddRange(values); result.SelectedIndex = 0; return result;
         }
-        private static TextBox Lines(string name) => new TextBox {
+        private sealed class MultilineTextBox : TextBox
+        {
+            protected override CreateParams CreateParams {
+                get {
+                    var parameters = base.CreateParams;
+                    // Native property-page hosts query edit-control styles before WinForms key preprocessing.
+                    if (Multiline && AcceptsReturn) parameters.Style |= 0x1000; // ES_WANTRETURN
+                    return parameters;
+                }
+            }
+            protected override void WndProc(ref Message message) {
+                base.WndProc(ref message);
+                // TextBoxBase removes WANTALLKEYS when AcceptsTab is false; restore it for Return only.
+                if (message.Msg == 0x0087 && message.WParam.ToInt64() == (int)Keys.Return && Multiline && AcceptsReturn)
+                    message.Result = new IntPtr(message.Result.ToInt64() | 0x0004); // WM_GETDLGCODE / DLGC_WANTMESSAGE
+            }
+        }
+        private static TextBox Lines(string name) => new MultilineTextBox {
             Width = 450, Height = 72, Multiline = true, AcceptsReturn = true,
             ScrollBars = ScrollBars.Vertical, AccessibleName = name
         };

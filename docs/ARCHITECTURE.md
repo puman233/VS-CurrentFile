@@ -1,4 +1,4 @@
-# 1.2.1 架构
+# 1.2.2 架构
 
 `CurrentFilePackage` 在 VS 的解决方案、文件夹或 C/C++ 文档上下文加载。设计模式、当前文件模式且活动文档为 `.c/.cpp` 时，拦截标准 F5/Ctrl+F5 命令；其他情形透传。模式按完整解决方案路径或 Open Folder 工作区路径保存在用户设置中。
 
@@ -47,3 +47,5 @@ MSVC 重定向文本会使用当前 ANSI 代码页（见[微软的 Unicode 输�
 `DiagnosticBuffer` 将结构化列表限制为 500 条和 512 KiB UTF-8 序列化预算；消息最多保留 4096 个 UTF-16 码元并避免拆分代理对。容量不足时先淘汰说明再淘汰警告，保留较早的同级条目；结果携带 `diagnosticsOmitted` 与 `diagnosticSummary`，VS 追加无文件信息行。原始编译器输出独立派发且不截断，结果在常规 JSON 长度限制内可交付。诊断定位选择第一个有效文件/位置分隔，消息内的示例诊断不重新解释。
 
 Watch 在读取或改写运行清单前拒绝非正 PID/创建时间；清理无法验证的进程时保留该项并继续其它运行。Store.Write 仅在 finally 清理本次生成的临时文件，不重试或吞掉原保存错误。
+
+两个多行编译设置使用专用 TextBox，声明 ES_WANTRETURN，并在基类处理 WM_GETDLGCODE 后仅为 Return 保留 DLGC_WANTMESSAGE；这避免 TextBoxBase 在 AcceptsTab 为 false 时同时清除回车所需的消息位。其余按键及单行编辑器保持原生行为。后台回归查询真实隐藏 HWND 的 Return、Tab、Escape 消息契约，不替代实际 VS property-page 中的换行、应用和取消验收。

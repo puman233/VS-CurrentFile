@@ -75,3 +75,5 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/Start-GuiTest.ps
 1.2.0 的错误列表双击、环境检查菜单和新增字段在实际 VS 宿主中的交互/视觉验收，需要独立 Windows 会话或虚拟机。本轮后台测试不代写这些 GUI 场景为已通过。
 
 1.2.1 另覆盖错误 JSON 类型、未来数值版本与键大小写保护、无效进程身份、不可查询进程后的逐项清理、保存失败临时文件清理，以及非法设置草稿预览。后台报告不替代原有 VS GUI 验收。
+
+1.2.2 增加多行编译设置的原生键盘契约回归：从真实控件隐藏 HWND 查询 Return 的 WM_GETDLGCODE，检查 Tab、Escape 及单行字段的边界。发布前仍需在真实 General 页逐项验证换行、应用、取消和继承；后台 HWND 检查不代表宿主交互已通过。
